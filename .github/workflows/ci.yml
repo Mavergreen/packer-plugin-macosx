@@ -180,8 +180,8 @@ jobs:
       # plugin, and init would fetch a RELEASE of it -- failing before the
       # first one exists, and validating the release rather than this
       # checkout after. bin/dev-install.sh above installs this checkout's
-      # build as 0.<UPSTREAM_VERSION>.999999-dev, which the templates'
-      # ~> 0.<UPSTREAM_VERSION>.1 takes over any release, and fails if
+      # build as <UPSTREAM_VERSION's line>.999999-dev, which the templates'
+      # ~> <line>.1 takes over any release, and fails if
       # packer would run another macosx plugin. The qemu
       # and vagrant constraints repeat required_plugins'; if any drift,
       # validate below fails naming the plugin it cannot find.

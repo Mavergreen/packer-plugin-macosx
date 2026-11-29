@@ -1,7 +1,8 @@
 # 0012 — The version scheme is the family's self-upstream branch
 
 Date: 2026-09-24
-Status: accepted
+Status: accepted; amended 2026-11-29 (the family's declared `counter` scheme
+derives the tag, and `build/version.sh` is gone)
 
 ## Context
 
@@ -20,17 +21,28 @@ upstream. So it takes the self-upstream branch.
 
 ## Decision
 
-**`YYYYMMDD.N`**, as `build/version.sh` computes it. `UPSTREAM_VERSION`
-holds a bare eight-digit date, bumped by hand when the plugin itself has
-changed enough to ship. The version is `<date>.<n>`, never committed; the
-git tag carries it.
+**`YYYYMMDD.N`**, carried by the tag `v0.YYYYMMDD.N`. `UPSTREAM_VERSION`
+holds the version line, `0.` and an eight-digit date (`0.20261105`),
+edited by hand when the plugin itself has changed enough to ship. The
+version is never committed; the git tag carries it.
+
+*Amended 2026-11-29:* the family now declares every product's scheme
+(`INGREDIENTS.md`'s `## Versioning`) and derives every release's tag with
+shipyard's `release-version.sh`. This plugin declares
+`- counter UPSTREAM_VERSION`: the tag is `v<line>.<N>`, `<line>` being
+line 1 of `UPSTREAM_VERSION` and `<N>` one more than the newest
+`v<line>.N` tag, which is exactly the tag below. `UPSTREAM_VERSION` grew
+its `0.` so that the file holds the counter's `MAJOR.MINOR`. A push or
+pull-request build, which never publishes, is stamped with that same
+next tag, N+1 -- where `build/version.sh`'s `auto` named the line's
+current N -- so its artifacts carry the version the next release would.
 
 Two axes, mirroring `<upstream>-mavericks.N` with this product's own date
 line standing in for the upstream release:
 
 | Axis | Moves when | Effect |
 |---|---|---|
-| The **date** (`UPSTREAM_VERSION`) | a human decides the plugin changed enough to ship. There is no Renovate datasource, because there is nothing external to track | `N` resets to 1 |
+| The **date** (line 1 of `UPSTREAM_VERSION`) | a human decides the plugin changed enough to ship. There is no Renovate datasource, because there is nothing external to track | `N` resets to 1 |
 | **`N`** | anything else that warrants a release with the plugin's own code unchanged, most importantly an ingredient bump (`INGREDIENTS.md`'s `## Declared state`) | `N+1` on the same date line |
 
 The date is not the release date. It names the version line, and `N`
@@ -42,9 +54,9 @@ November because Renovate moved the OpenCore pin.
 
 `packer init` resolves a plugin by a three-component semver tag, and the
 SDK's `version.NewPluginVersion` wants the same. So a release tag is
-**`v0.<UPSTREAM_VERSION>.<N>`**: `v0.20261005.1` for the family's
-`20261005.1`. The tag is `v0.` and the family version, so the two can
-never disagree, and `build/version.sh` counts N from those tags alone.
+**`v0.<date>.<N>`**: `v0.20261005.1` for the family's `20261005.1`.
+The tag is `v0.` and the family version, so the two can never disagree,
+and `release-version.sh` counts N from those tags alone.
 `.goreleaser.yml` reads `{{ .Version }}` off that tag, without the `v`, and
 writes it into `version.Version` with `-ldflags`. A plain `go build` says
 `0.0.0-dev`; `bin/dev-install.sh` builds a dev build's version, below.
@@ -56,13 +68,14 @@ as needing a `/vN` module path, and would mark a date-major tag
 `+incompatible`; and semver's own reading fits -- a new date line is a
 minor bump, which under 0.x may break, and a release that only moves an
 ingredient is a patch. A template constrains its plugin to its own line,
-`~> 0.<UPSTREAM_VERSION>.1`: any N on that line, never a newer line.
+`~> 0.<date>.1`: any N on that line, never a newer line.
 
 ## A dev build is no release's version, past or future
 
-`bin/dev-install.sh` builds **`0.<UPSTREAM_VERSION>.999999-dev`**
-(`build/version.sh dev`), and no release is ever cut at an N of 999999 or
-above: `build/version.sh` refuses to name one (decided 2026-10-17).
+`bin/dev-install.sh` builds **`0.<date>.999999-dev`** (decided
+2026-10-17). No release is cut at an N of 999999 or above: the counter
+would need 999,999 releases on one line to reach it, so nothing refuses
+one any more (before 2026-11-29 `build/version.sh` did).
 
 Packer 1.16.1 (read in `packer/plugin-getter/plugins.go`, `command/init.go`
 and `hcl2template/plugin.go`) checks a plugin against a template's
@@ -79,10 +92,10 @@ build at the *next* N fails the same way the day that N is released.
 
 At 999999 the dev build is above every release on its line, so `packer
 init` may fetch a release beside it but never one that Packer runs over
-it, and `~> 0.<UPSTREAM_VERSION>.1` still takes it. The cost is the
+it, and `~> 0.<date>.1` still takes it. The cost is the
 reverse case: a dev build left installed is also run over the releases,
 so `packer plugins remove github.com/mavergreen/macosx
-0.<UPSTREAM_VERSION>.999999` is how a host goes back to them.
+0.<date>.999999` is how a host goes back to them.
 
 **Whatever runs a dev build fails loudly if Packer would run another
 plugin.** `bin/dev-install.sh` checks that the binary Packer installed is
@@ -93,21 +106,22 @@ build installs it with that script: the templates' Go tests, CI's
 `template` job and the gate, which also accepts exactly one macosx plugin
 in its own plugin directory and compares it with what it built.
 
-## Why not the family's shared scripts
+## The family's shared deriver
 
-The family's `scripts/version.sh` and `resolve-version.sh` both hardcode
-the literal `-mavericks.` of the port shape. `mavericks-porthole` inlines
-the equivalent in its `release.yml`; here it is a committed script
-instead, because inline YAML cannot be tested and this repository tests it
-(`tests/version.bats`).
+Until 2026-11-29 the family's `scripts/version.sh` and
+`resolve-version.sh` both hardcoded the literal `-mavericks.` of the port
+shape, so this repository derived its tag with a committed
+`build/version.sh`. Since then `release-version.sh` derives every
+family product's tag from its declared scheme, and this one's `counter`
+gives the same tags; `tests/version.bats` holds the declaration and the
+line's shape.
 
 ## Consequences
 
-- **`INGREDIENTS.md`'s `version-scheme:` deviations** name the shape
-  taken, the self-upstream branch, and point here. They are scoped to the
-  plugin's own globs (`cmd/packer-plugin-macosx/*`, `datasource/*`,
-  `internal/*`, `version/*`) so that a deviation on one cannot quietly
-  license the rest.
+- **`INGREDIENTS.md`'s `## Versioning`** declares the scheme,
+  `- counter UPSTREAM_VERSION`; the `version-scheme:` deviations that
+  stood in for it until 2026-11-29 are gone, since a declared scheme
+  needs none.
 - **A release is a declared state, not an event.** `INGREDIENTS.md`'s
   `## Declared state` lists the inputs whose movement should cut one:
   `UPSTREAM_VERSION` as the single `upstream` entry, the pin registry,
@@ -119,7 +133,8 @@ instead, because inline YAML cannot be tested and this repository tests it
   from a pushed tag, which is not the family's shape).
   `.github/workflows/release.yml` builds and gates on every push and pull
   request, and publishes only when dispatched with `local_release=true` on
-  main: `build/version.sh local` names the next N, goreleaser builds, and
+  main: `release-version.sh` names the next N in the `version-check`
+  job, which every later job needs, goreleaser builds, and
   shipyard's `publish-release.yml@v1` mints the tag. Deliberate, because
   this repository is its own upstream; an ingredient bump still cuts N+1,
   through `.github/workflows/repackage-on-ingredient-bump.yml`

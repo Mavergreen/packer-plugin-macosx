@@ -13,7 +13,8 @@ name: release
 #   - push to main / PR to main: build + in-job checks, never the boot gate, never publish (the PR
 #     build is a status check Renovate automerge waits on)
 #   - workflow_dispatch with local_release=true, on main: build, the boot gate, then publish the
-#     next release on this version line, v0.<UPSTREAM_VERSION>.<N>, through shipyard's
+#     next release on this version line, v<line>.<N> (UPSTREAM_VERSION holds the line, 0.YYYYMMDD;
+#     INGREDIENTS.md's ## Versioning declares it a counter), through shipyard's
 #     publish-release.yml, which mints the tag. Nothing pushes a tag by hand.
 #   - workflow_dispatch with gate_only=true, on any ref: build and the boot gate, never publish
 #     (gate_only wins over local_release): how a branch proves the gate on GitHub's runners
@@ -63,17 +64,54 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    name: build
-    runs-on: ubuntu-latest   # a Go cross-compile: no macOS, no Apple SDK
+  # The one place the version and the publish decision are made. release-version.sh derives the
+  # declared counter's tag, v<line>.<N+1> from the newest v<line>.N tag; only a dispatch asking for
+  # a release, on main, publishes it. check-release-version.sh refuses a version other than the
+  # derived one, and a publishing run without committed notes (release-notes/<tag>/changes/,
+  # unless only pins moved).
+  version-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: read }
     outputs:
-      version: ${{ steps.ver.outputs.full }}
-      tag: ${{ steps.ver.outputs.tag }}
-      publish: ${{ steps.ver.outputs.release }}
+      tag: ${{ steps.tag.outputs.tag }}
+      publish: ${{ steps.tag.outputs.publish }}
+      mode: ${{ steps.tag.outputs.mode }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0   # build/version.sh counts this line's tags; the notes generator refuses a shallow clone
+          fetch-depth: 0   # the v<line>.N tags the counter reads
+
+      - name: Install mavericks-shipyard
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+
+      - name: Version (v0.YYYYMMDD.N) + publish decision
+        id: tag
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          LOCAL_RELEASE: ${{ inputs.local_release }}
+          WANT_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.local_release && !inputs.gate_only && github.ref == 'refs/heads/main' }}
+        run: |
+          set -eu
+          mode="$(sh "$SHIPYARD_SCRIPTS/release-mode.sh")"
+          t="$(sh "$SHIPYARD_SCRIPTS/release-version.sh" --product packer-plugin-macosx --mode "$mode")"
+          pub=no
+          if [ "$WANT_RELEASE" = true ]; then pub=yes; fi
+          sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --product packer-plugin-macosx --version "$t" \
+            --sha "$GITHUB_SHA" --mode "$mode" --publishing "$pub"
+          { echo "tag=$t"; echo "publish=$pub"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"
+          echo "tag=$t publish=$pub mode=$mode"
+
+  build:
+    name: build
+    needs: version-check
+    runs-on: ubuntu-latest   # a Go cross-compile: no macOS, no Apple SDK
+    env:
+      TAG: ${{ needs.version-check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the notes generator refuses a shallow clone
 
       - name: Install mavericks-shipyard
         uses: Mavergreen/shipyard/.github/actions/install@v1
@@ -85,35 +123,13 @@ jobs:
       - name: Record the pre-build tree
         run: sh "$SHIPYARD_SCRIPTS/assert-tree-clean.sh" --record
 
-      # A dispatch asking for a release cuts the next N on this line (version.sh local: .1 on a
-      # line with no release yet); every other run reports the line's current version and
-      # publishes nothing.
-      - name: Version (v0.YYYYMMDD.N) + publish decision
-        id: ver
-        env:
-          WANT_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.local_release && !inputs.gate_only && github.ref == 'refs/heads/main' }}
-        run: |
-          set -eu
-          mode=auto
-          if [ "$WANT_RELEASE" = true ]; then mode=local; fi
-          out="$(sh build/version.sh "$mode")"
-          full="$(printf '%s\n' "$out" | sed -n 's/^FULL=//p')"
-          tag="$(printf '%s\n' "$out" | sed -n 's/^TAG=//p')"
-          rel="$(printf '%s\n' "$out" | sed -n 's/^RELEASE=//p')"
-          if [ -z "$full" ] || [ -z "$tag" ]; then
-            echo "::error::build/version.sh gave no FULL=/TAG= line: $out"; exit 1
-          fi
-          if [ "$WANT_RELEASE" != true ]; then rel=no; fi
-          { echo "full=$full"; echo "tag=$tag"; echo "release=$rel"; } >> "$GITHUB_OUTPUT"
-          echo "version=$full tag=$tag release=$rel"
-
       # GORELEASER_CURRENT_TAG: the tag does not exist yet -- publish-release.yml mints it -- so
       # goreleaser is told it rather than reading it from git. --skip=validate for the same reason:
       # validation wants that tag at HEAD.
       - name: Build the plugin zips, the template zips and their SHA256SUMS
         uses: goreleaser/goreleaser-action@v7.3.0
         env:
-          GORELEASER_CURRENT_TAG: ${{ steps.ver.outputs.tag }}
+          GORELEASER_CURRENT_TAG: ${{ env.TAG }}
         with:
           version: v2.20.3
           args: release --clean --skip=validate
@@ -136,10 +152,9 @@ jobs:
       - name: Release notes
         run: |
           set -eu
-          tag='${{ steps.ver.outputs.tag }}'
           mkdir -p release
           sh "$SHIPYARD_SCRIPTS/release-notes.sh" \
-            --tag "$tag" --version "${tag#v}" \
+            --tag "$TAG" --version "${TAG#v}" \
             --product packer-plugin-macosx --out release/RELEASE_NOTES.md
           echo "=== RELEASE_NOTES.md ==="; cat release/RELEASE_NOTES.md
 
@@ -157,8 +172,7 @@ jobs:
       - name: Publish the base recipe
         run: |
           set -eu
-          tag='${{ steps.ver.outputs.tag }}'
-          name="packer-plugin-macosx_${tag}_mavericks_base_recipe.txt"
+          name="packer-plugin-macosx_${TAG}_mavericks_base_recipe.txt"
           sh bin/base-recipe.sh HEAD > "release/$name"
           cat "release/$name"
           sums="$(ls release/*_SHA256SUMS)"
@@ -177,8 +191,8 @@ jobs:
   # caller: release makes gate.yml gate always, with the newest v0.* release as its control.
   release-gate:
     name: release gate
-    needs: [build]
-    if: needs.build.outputs.publish == 'yes' || (github.event_name == 'workflow_dispatch' && inputs.gate_only)
+    needs: [version-check, build]
+    if: needs.version-check.outputs.publish == 'yes' || (github.event_name == 'workflow_dispatch' && inputs.gate_only)
     uses: ./.github/workflows/gate.yml
     with:
       caller: release
@@ -189,11 +203,13 @@ jobs:
   # README, and adds a plain SHA256SUMS beside goreleaser's packer-plugin-macosx_v<ver>_SHA256SUMS,
   # which is the file `packer init` fetches. Nothing here is Sparkle-signed, so no scan-for-key.yml.
   publish:
-    needs: [build, release-gate]
-    if: needs.build.outputs.publish == 'yes'
+    needs: [version-check, build, release-gate]
+    if: needs.version-check.outputs.publish == 'yes'
     permissions:
       contents: write
     uses: Mavergreen/shipyard/.github/workflows/publish-release.yml@v1
     with:
-      version: ${{ needs.build.outputs.tag }}
+      version: ${{ needs.version-check.outputs.tag }}
+      product: packer-plugin-macosx
+      release-mode: ${{ needs.version-check.outputs.mode }}
       artifact: packer-plugin-macosx
