@@ -386,3 +386,27 @@ func TestAnUnsetPIDIsThisProcess(t *testing.T) {
 		t.Fatalf("pid file %q, Lock.PID %d; want %s", pidIn(t, dir), l.PID, want)
 	}
 }
+
+// TestOwnsNamesTheLockAndItsSiblings: what Acquire and Release make beside
+// a lock, so a caller walking the lock's directory can leave them be.
+func TestOwnsNamesTheLockAndItsSiblings(t *testing.T) {
+	dir := t.TempDir()
+	lockDir := filepath.Join(dir, "x.lock")
+	l, err := Acquire(lockDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"x.lock", tmpPrefix("x.lock") + "123", "x.lock" + staleInfix + "abc", "x.lock" + releasedInfix + "abc"} {
+		if !Owns("x.lock", name) {
+			t.Errorf("Owns(x.lock, %q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"x.lockfile", "build", ".x.lock", "y.lock", "x.lock.tmp-1"} {
+		if Owns("x.lock", name) {
+			t.Errorf("Owns(x.lock, %q) = true, want false", name)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package firmware
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -61,6 +62,11 @@ func MaxHomeLength(target string) int {
 	return DebugPathLimit - deepest - 1 - udkBelowHome()
 }
 
+// ErrBuildPathTooLong is CheckBuildPath's refusal, for errors.Is: a
+// caller with somewhere shorter to build can tell it from a failure to
+// judge the path at all.
+var ErrBuildPathTooLong = errors.New("the firmware workspace's path is too long")
+
 // CheckBuildPath refuses, before anything is fetched or unpacked, a
 // workspace path too long for target's build: EDK II fails on it only after
 // minutes of compiling. The path counted is the longer of the UDK
@@ -86,9 +92,9 @@ func CheckBuildPath(p config.Paths, target string) error {
 		return nil
 	}
 	home := seen[:len(seen)-udkBelowHome()]
-	return fmt.Errorf("the firmware workspace's path is too long for the %s build: EDK II refuses a debug-symbol path over %d bytes, and the deepest it writes is %d bytes below %s. "+
+	return fmt.Errorf("%w for the %s build: EDK II refuses a debug-symbol path over %d bytes, and the deepest it writes is %d bytes below %s. "+
 		"The workspace here is %s, %d bytes; for %s it can be at most %d. Use a shorter workspace path",
-		target, DebugPathLimit, deepest, seen, home, len(home), target, MaxHomeLength(target))
+		ErrBuildPathTooLong, target, DebugPathLimit, deepest, seen, home, len(home), target, MaxHomeLength(target))
 }
 
 // physicalPath is path with every symlink resolved: EvalSymlinks of the

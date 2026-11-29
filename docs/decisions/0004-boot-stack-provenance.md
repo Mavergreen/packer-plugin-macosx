@@ -95,7 +95,10 @@ are the same**, and each was found by measurement:
    into the PE image it emits. MEASURED 2026-09-21: two cold builds of the
    same sources by the same compiler on the same day, at two different
    directories, agreed on one of the eight artifacts, `OVMF_VARS.fd`, which
-   holds no code. The path is also limited: `docs/decisions/0003`.
+   holds no code. The path is also limited: `docs/decisions/0003`. A
+   `cache_dir` too long for that limit builds in `$TMPDIR/gmfw-<uid>`
+   (else `/tmp/gmfw-<uid>`), also one fixed build directory, so a rebuild
+   there gives the same bytes as the last build there.
 3. **The compiler.** MEASURED 2026-09-20/21: gcc 16.2.1 on `squirrel-zapper`
    built `OVMF_CODE.fd` as `e3d0c6f5…`, where gcc 13.3.0 on the primary host
    built `195c4dcf…` from the same pins and flags.
