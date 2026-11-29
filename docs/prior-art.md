@@ -99,6 +99,29 @@ OSK value, which this project does not need. Its CPU choice is
 
 OpenCore configuration details.
 
+### nfzerox/VirtualIntelMacOnAppleSilicon
+
+<https://github.com/nfzerox/VirtualIntelMacOnAppleSilicon> (MIT; its QEMU
+fork is GPL). Runs Intel Mac OS X 10.4 through macOS 10.15 on an Apple
+Silicon Mac, under its own QEMU (TCG, or HVF where it can). Not our host,
+but it boots the same OpenCore on the same guests, so its fixes apply here.
+Read at `44a5af2` (2026-11-17), and at `5a6953a` for its Mojave work
+(2026-11-29).
+
+- **Two OpenCore bugs, both taken.** Its `Source/vendor/patches/` carries
+  fixes for `OcShrinkMemoryMap` counting a merged last memory-map entry
+  twice, and for `OpenHfsPlus` never reading a file's extents past the
+  eighth. Both were still in acidanthera's master on 2026-11-03; both are
+  our patches 0008 and 0009 (`docs/decisions/0043`, `0044`), each proven
+  here with a harness on the pinned source.
+- **`slto_us` for 10.6 with more than one CPU.** Its 10.6 config raises
+  XNU 1504's lock timeout. **Tested here** (F26, 2026-11-17): a longer
+  timeout only moved the edge; `docs/decisions/0046` is what 10.6.8 does
+  instead.
+- **`InstallerCatalog.plist`** names Apple's URLs for 10.7, 10.8 and
+  10.10–10.15 with a SHA-256 for each, a second source to check install
+  media pins against (INHERITED, not checked).
+
 ## Installing and booting 10.6 under QEMU
 
 Read on 2026-10-04 -- after the first 10.6 boot had already hung, which
@@ -216,6 +239,87 @@ which is again the wrong order.
 
 None of them mentions 10.6's `configd` crash, or a QEMU guest.
 
+## Installing and booting 10.14 under QEMU
+
+Read on 2026-11-29, before any 10.14 guest was built, to choose the first
+settings to try from evidence. **Nothing below is tested here yet**; every
+claim is INHERITED from its source. Where sources agree, they agree on:
+Penryn with `+sse4.2,+popcnt` (no `-cpu host`: Mojave rejects newer
+models), q35, AHCI disks, standard VGA for the install, and APFS, since
+10.14's installer has no way to keep HFS+.
+
+One claim conflicts with what was measured here: kholia and Nick Sherlock
+call `kvm.ignore_msrs=1` required for 10.14. Section 1 of the archaeology
+below traces that claim on 10.9 to a bug fixed in Linux 4.7. Re-test it on
+10.14 rather than inherit it.
+
+### kholia/OSX-KVM, for 10.14
+
+Read at `4c378a4` (2026-01-26). `OpenCore-Boot.sh`, tested by its author
+on 10.14.6: Penryn with SSE4.2, POPCNT, AVX, AES and XSAVE; `iMac19,1`;
+`isa-applesmc` with the OSK and Lilu, VirtualSMC and WhateverGreen;
+`vmware-svga`. `fetch-macOS-v2.py` fetches Mojave's BaseSystem, which is
+then converted with `dmg2img` and installed online after erasing the disk
+as APFS in Disk Utility.
+
+### Nick Sherlock, "Installing macOS Mojave on Proxmox" (2018)
+
+<https://www.nicksherlock.com/2018/06/installing-macos-mojave-on-proxmox/>.
+Clover, not OpenCore. "SSE 4.2 is required": without it Finder crashes
+with an illegal instruction in graphics code. `vmxnet3` for the NIC,
+`isa-applesmc` with your own OSK, APFS. Says display performance is poor
+without acceleration and VMware's drivers barely help.
+
+### Virtual Intel Mac, for 10.14
+
+At `5a6953a`. Its Mojave OpenCore base: `iMac19,1`, booter quirks
+`AvoidRuntimeDefrag` and `EnableWriteUnprotector`, kernel quirks
+`ProvideCurrentCpuInfo`, `DisableLinkeditJettison` and
+`DummyPowerManagement`. `-vga std` for the install. Its Mojave target is
+always APFS (`VIMRequiresAPFSTarget`). Its catalogue pins the 10.14.6
+package set (061-26589) by SHA-256. Its graphics (`apple-gfx-pci`) needs
+a macOS host.
+
+### Coopydood/ultimate-macOS-KVM
+
+Read at `a0b1570` (2026-02-05), its `compat_old` OpenCore image for
+10.13–10.15. A different CPU route: `Haswell-noTSX`, with `Cpuid1Data`
+`54060500` and a kernel patch that forces `CPUFAMILY_INTEL_PENRYN` for
+kernels 17.0.0–20.3.99, which covers Mojave. `Macmini8,1`,
+`isa-applesmc` with VirtualSMC off, `vmxnet3`, `qxl-vga`. Boot-args
+`-v keepsyms=1 tlbto_us=0 vti=9`, the same family of lock and TLB
+timeouts as 10.6's `slto_us` above.
+
+### foxlet/macOS-Simple-KVM and OneClick-macOS-Simple-KVM
+
+foxlet at `527588d` (2020): Clover, Penryn, `isa-applesmc`, qxl or std
+VGA, `jumpstart.sh --mojave` and `dmg2img`; nothing about APFS.
+OneClick (a fork, `45ab7c3`, 2026-11-15): Haswell with AVX2, `vmxnet3`,
+qxl, and an OpenCore image with `MacPro7,1` and a Skylake `Cpuid1Data`.
+On 10.9 here, the Xeon-class `MacPro5,1` panicked in Apple's Xeon
+machine-check driver (`docs/decisions/0010`); expect the same risk. Its
+`fetch-macOS-v2.py` names Mojave's board ID, `Mac-7BA5B2DFE22DDD8C`.
+
+### bacongravy/macinbox
+
+Read at `14548ee` (2020-04-21, v4.1.1). Builds Vagrant boxes for
+10.13–10.15, but only on a macOS host of the same version as the
+installer, and only for VMware, Parallels and VirtualBox. It never uses
+`startosinstall`: it runs `installer -pkg
+<app>/Contents/SharedSupport/InstallInfo.plist -target` onto a disk
+image it made itself, APFS by default since its Mojave release. Its first
+boot is written offline into the target: `.InstallerConfiguration` makes
+the user and skips Setup Assistant, plus a `sudoers.d` rule, sshd enabled
+through launchd's `disabled.plist`, and a self-deleting LaunchDaemon that
+installs the Vagrant key. The closest prior art for installing 10.14
+unattended.
+
+### timsutton/osx-vm-templates, for 10.13 and 10.14
+
+Its Packer path stops at 10.12 (master `d3de634`). The only later code is
+`prepare_vdi.sh` (2017), which runs `installer` on a Mac of the same
+version onto an HFS+ image, with APFS disabled. No fork reaches further.
+
 ## Installer media
 
 ### Mavericks Forever `get.sh`
@@ -249,6 +353,17 @@ Mac-made media): the Linux-built media holds every path in the reference,
 size; neither image stores any file compressed, so there is no
 compression to lose; the apparent loss of localized names was the
 *measurement's* Unicode normalization, not the copy's.
+
+### LongQT-sea/macos-iso-builder (`mkmaciso`)
+
+<https://github.com/LongQT-sea/macos-iso-builder> (GPLv3). Pointed out by
+the owner on 2026-10-19. Lists where Apple still serves each release:
+DMGs for 10.7, 10.8 and 10.10–10.12; 10.13–10.15 through the software
+update catalogue; 10.9 through osrecovery, as Mavericks Forever does. Its
+image assembly needs a macOS host, but the URLs and the catalogue protocol
+are what a Linux fetcher can reuse. It pins no hashes; Virtual Intel
+Mac's catalogue (above) does. Fetching media for other releases belongs to
+longboat, whose design records these as candidate recipes.
 
 ### Rejected installer sources
 
@@ -312,6 +427,32 @@ the firmware, the disk -- and the install itself is still clicked
 through by hand. OSX-KVM lists automating it (with OpenCV) as an idea.
 None is a Packer plugin, and none reaches back to 10.9 or earlier with
 offline media.
+
+## PowerPC guests (none built)
+
+Both run Tiger and Leopard on PowerPC, are GPL-2.0, and emulate a
+Radeon 9700. Pointed out by the owner on 2026-11-19, for when PowerPC
+guests come up. PowerPC under QEMU means `qemu-system-ppc` and OpenBIOS,
+with no OVMF, OpenCore or KVM on our x86 hosts.
+
+### dadanobel/ptolemy
+
+<https://github.com/dadanobel/ptolemy> (1.0 beta 4, 2026-11-18). Its own
+emulator, not QEMU: its CPU engine translates PowerPC to ARM64 and runs it
+under Hypervisor.framework, so it hosts Tiger 10.4.11 and Leopard 10.5 (up
+to two G4s) on Apple Silicon only. Ideas to borrow: a reproducibly built
+OpenBIOS fork, a PowerBook5,8 board model, RTL8139 networking with
+unprivileged user-mode NAT, a guest agent for orderly shutdown and
+restart, and a web gateway that lets the guest's Safari reach today's
+HTTPS sites.
+
+### linuxkid473/ppc-osx-vgpu (ppcosxkvm)
+
+<https://github.com/linuxkid473/ppc-osx-vgpu>. A QEMU fork plus a CLI,
+for Jaguar 10.2, Tiger 10.4.11 and Leopard 10.5.8, on Apple Silicon,
+Intel Macs and Linux. The closest fit to this project's shape: QEMU,
+driven from a CLI, with a Linux host. Has patched OpenBIOS builds with
+checksums, NDRV display drivers and an automated smoke test.
 
 ## Performance
 
