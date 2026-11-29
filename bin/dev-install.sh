@@ -32,16 +32,20 @@ require_cmd go "$PACKER"
 BIN=${GUEST_MACOSX_PLUGIN_BIN:-./packer-plugin-macosx}
 
 log "building $BIN"
-# The version: this line's, at the N no release ever takes, still -dev
-# (build/version.sh dev; docs/decisions/0012). Packer matches a -dev
-# plugin by its version without the -dev, and runs a release of that
+# The version: this line's (UPSTREAM_VERSION, 0.YYYYMMDD), at the N no
+# release ever takes, still -dev (docs/decisions/0012). Packer matches a
+# -dev plugin by its version without the -dev, and runs a release of that
 # version over it: at a release's N, past or future, `packer init` would
 # fetch that release and Packer would run it in place of this build. At
 # this N the build outranks every release on its line, and each
-# template's ~> 0.<line>.1 still takes it (tests/dev_install.bats).
-full=$(sh build/version.sh dev | sed -n 's/^FULL=//p')
-[ -n "$full" ] || die "build/version.sh reported no version"
-go build -ldflags "-X github.com/Mavergreen/packer-plugin-macosx/version.Version=0.$full" \
+# template's ~> <line>.1 still takes it (tests/dev_install.bats).
+DEV_N=999999
+line=$(sed -n 1p UPSTREAM_VERSION | tr -d '[:space:]')
+case $line in
+    0.[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) die "UPSTREAM_VERSION's first line reads \"$line\"; it must be the version line, 0.YYYYMMDD" ;;
+esac
+go build -ldflags "-X github.com/Mavergreen/packer-plugin-macosx/version.Version=$line.$DEV_N" \
     -o "$BIN" ./cmd/packer-plugin-macosx
 
 log "installing with $PACKER plugins install"

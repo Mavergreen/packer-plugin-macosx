@@ -21,13 +21,13 @@
 # hardcoded to match that constant, and moves only if a future SDK bump
 # changes it.
 #
-# VERSIONING. UPSTREAM_VERSION/build/version.sh track this product's own
-# two-axis scheme, YYYYMMDD.N (docs/decisions/0012-version-scheme.md) --
-# but `version.NewPluginVersion` (the SDK) and `packer init`'s own
-# resolution want a full three-component semver. The release tag bridges
-# the two: `v0.<UPSTREAM_VERSION>.<N>`, e.g. `v0.20261005.1` for the
-# family's `20261005.1`, which build/version.sh reports as TAG
-# (INGREDIENTS.md's version-scheme deviation carries the same note).
+# VERSIONING. This product's own two-axis scheme is YYYYMMDD.N
+# (docs/decisions/0012-version-scheme.md) -- but `version.NewPluginVersion`
+# (the SDK) and `packer init`'s own resolution want a full three-component
+# semver. The release tag bridges the two: `v<line>.<N>`, the line being
+# UPSTREAM_VERSION's `0.YYYYMMDD`, e.g. `v0.20261005.1` for the family's
+# `20261005.1`, which shipyard's release-version.sh derives from
+# INGREDIENTS.md's `- counter UPSTREAM_VERSION`.
 # goreleaser's {{ .Version }} is that tag with the leading "v" stripped,
 # which is what -ldflags below writes into version.Version.
 #

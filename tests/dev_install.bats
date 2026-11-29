@@ -75,9 +75,9 @@ teardown() {
     # would run that release instead (docs/decisions/0012).
     run env PACKER="$STUB_DIR/packer" "$REPO/bin/dev-install.sh"
     [ "$status" -eq 0 ]
-    line=$(tr -d '[:space:]' < "$REPO/UPSTREAM_VERSION")
+    line=$(sed -n 1p "$REPO/UPSTREAM_VERSION" | tr -d '[:space:]')
     run "$REPO/packer-plugin-macosx" describe
-    [[ "$output" == *"\"version\":\"0.$line.999999-dev\""* ]] || false
+    [[ "$output" == *"\"version\":\"$line.999999-dev\""* ]] || false
 }
 
 @test "dev-install asks packer, for every template that requires the plugin, which one it would run" {

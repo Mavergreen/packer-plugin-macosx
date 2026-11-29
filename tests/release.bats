@@ -681,7 +681,7 @@ print('ok')
     [ "$output" = "1" ]
 }
 
-# --- declared state, and a narrower version-scheme deviation -------------
+# --- declared state, and the declared versioning scheme ------------------
 
 @test "INGREDIENTS.md declares a release state, with exactly one upstream entry" {
     run bash -c "sed -n '/^## Declared state/,/^## /p' '$REPO/INGREDIENTS.md' \
@@ -689,9 +689,11 @@ print('ok')
     [ "$output" = "1" ]
 }
 
-@test "the declared upstream is the file build/version.sh reads" {
-    # release-state.sh exits 2 when these disagree, nightly, from its
-    # first run. Catch it here instead.
+@test "the declared upstream is the file the declared counter reads" {
+    # release-state.sh exits 2 when the declared upstream is not the file
+    # the version comes from. Catch it here instead.
+    run bash -c "sed -n '/^## Versioning/,/^## /p' '$REPO/INGREDIENTS.md' | sed -n 's/^- counter //p'"
+    [ "$output" = "UPSTREAM_VERSION" ]
     run bash -c "sed -n '/^## Declared state/,/^## /p' '$REPO/INGREDIENTS.md' \
         | sed -n 's/^- upstream: //p'"
     [ "$output" = "UPSTREAM_VERSION" ]
@@ -716,16 +718,11 @@ print('ok')
              | sed -n 's/^- [a-z-]*: //p' | cut -d: -f1)
 }
 
-@test "every version-scheme deviation names the self-upstream shape, not a bare refusal" {
-    # Every one, not just ONE of the version-scheme lines with the others
-    # riding on "same product, same reason" -- which a reader hits
-    # without ever seeing the words that explain what the reason IS.
-    total=$(sed -n '/^## Conformance deviations/,/^## /p' "$REPO/INGREDIENTS.md" \
-        | grep -c '^- version-scheme')
-    named=$(sed -n '/^## Conformance deviations/,/^## /p' "$REPO/INGREDIENTS.md" \
-        | grep '^- version-scheme' | grep -ci 'self-upstream')
-    [ "$total" -ge 1 ]
-    [ "$named" = "$total" ]
+@test "no version-scheme deviation stands in for the declared scheme" {
+    # A declared ## Versioning needs no deviation; a leftover one would
+    # excuse a version the scheme refuses.
+    run bash -c "sed -n '/^## Conformance deviations/,/^## /p' '$REPO/INGREDIENTS.md' | grep -c '^- version-scheme'"
+    [ "$output" = "0" ]
 }
 
 @test "every declared deviation still carries a reason" {

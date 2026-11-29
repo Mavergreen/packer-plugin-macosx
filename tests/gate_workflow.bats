@@ -354,8 +354,8 @@ for j, v in release["jobs"].items():
     py '
 j = release["jobs"]["release-gate"]
 assert j["name"] == "release gate", j
-assert j["needs"] == ["build"], j
-want = "needs.build.outputs.publish == '"'"'yes'"'"' || (github.event_name == '"'"'workflow_dispatch'"'"' && inputs.gate_only)"
+assert j["needs"] == ["version-check", "build"], j
+want = "needs.version-check.outputs.publish == '"'"'yes'"'"' || (github.event_name == '"'"'workflow_dispatch'"'"' && inputs.gate_only)"
 assert j["if"] == want, j["if"]
 assert j["uses"] == "./.github/workflows/gate.yml", j
 assert j["with"] == {"caller": "release"}, j
@@ -365,8 +365,17 @@ assert j["with"] == {"caller": "release"}, j
 @test "release.yml: nothing publishes unless the release gate passed" {
     py '
 p = release["jobs"]["publish"]
-assert p["needs"] == ["build", "release-gate"], p["needs"]
-assert p["if"] == "needs.build.outputs.publish == '"'"'yes'"'"'", p["if"]
+assert p["needs"] == ["version-check", "build", "release-gate"], p["needs"]
+assert p["if"] == "needs.version-check.outputs.publish == '"'"'yes'"'"'", p["if"]
+'
+}
+
+@test "release.yml: the tag and the publish decision come from version-check alone" {
+    py '
+b = release["jobs"]["build"]
+assert "outputs" not in b, b.get("outputs")
+for s in b["steps"]:
+    assert "${{" not in s.get("run", ""), s
 '
 }
 
@@ -375,7 +384,7 @@ assert p["if"] == "needs.build.outputs.publish == '"'"'yes'"'"'", p["if"]
 ron = release.get("on", release.get(True))
 g = ron["workflow_dispatch"]["inputs"]["gate_only"]
 assert g == {"description": "Run the boot gate on this ref without publishing", "type": "boolean", "default": False}, g
-ver = [s for s in release["jobs"]["build"]["steps"] if s.get("id") == "ver"][0]
+ver = [s for s in release["jobs"]["version-check"]["steps"] if s.get("id") == "tag"][0]
 w = ver["env"]["WANT_RELEASE"]
 want = "${{ github.event_name == '"'"'workflow_dispatch'"'"' && inputs.local_release && !inputs.gate_only && github.ref == '"'"'refs/heads/main'"'"' }}"
 assert w == want, w
