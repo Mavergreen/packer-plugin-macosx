@@ -1,0 +1,1 @@
+A firmware build whose Packer cache path is too long for EDK II now builds in a short per-user temporary directory, kept warm, where before it refused to start.

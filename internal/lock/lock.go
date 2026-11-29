@@ -141,6 +141,22 @@ const (
 
 func tmpPrefix(base string) string { return "." + base + ".tmp-" }
 
+// Owns says whether name, an entry of a lock's directory, is the lock
+// named base or one of the directories Acquire and Release make beside
+// it, which come and go while another builder judges the lock: a caller
+// walking that directory leaves them be.
+func Owns(base, name string) bool {
+	if name == base {
+		return true
+	}
+	for _, prefix := range []string{tmpPrefix(base), base + staleInfix, base + releasedInfix} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // sweep removes, from parent, this package's own directories for the
 // lock base -- by exact prefix, read from the directory and never
 // globbed, so a parent holding a glob character is taken literally --

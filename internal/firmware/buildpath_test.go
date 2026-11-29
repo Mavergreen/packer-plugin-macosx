@@ -1,6 +1,7 @@
 package firmware
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -56,6 +57,9 @@ func TestCheckBuildPathAllowsTheLongestHomeAndNoLonger(t *testing.T) {
 		err := CheckBuildPath(config.Paths{Home: homeOfLength(t, base, c.max+1)}, c.target)
 		if err == nil {
 			t.Fatalf("%s, a %d-byte home: allowed", c.target, c.max+1)
+		}
+		if !errors.Is(err, ErrBuildPathTooLong) {
+			t.Errorf("%s: the refusal is not ErrBuildPathTooLong, so a caller cannot tell it from another failure: %v", c.target, err)
 		}
 		for _, want := range []string{"255", strconv.Itoa(c.max + 1), strconv.Itoa(c.max), "shorter workspace path"} {
 			if !strings.Contains(err.Error(), want) {

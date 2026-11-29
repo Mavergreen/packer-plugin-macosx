@@ -21,7 +21,9 @@ either adopted with a reason or rejected with a reason.
 Validation is `ocvalidate` from the same build. `mavericks-firmware` runs it
 on the config it writes onto the EFI image (this file, with the `smbios`
 model set) and refuses a config it rejects. By hand, from the firmware
-workspace in Packer's cache (`docs/decisions/0003`):
+workspace in Packer's cache (`docs/decisions/0003`; when Packer's log says
+the build used the per-user workspace, `<cache>/guest-macosx/firmware-build`
+is `$TMPDIR/gmfw-<uid>` instead):
 
 ```
 <cache>/guest-macosx/firmware-build/build/OpenCorePkg-1.0.7/Utilities/ocvalidate/ocvalidate assets/firmware/config.plist
