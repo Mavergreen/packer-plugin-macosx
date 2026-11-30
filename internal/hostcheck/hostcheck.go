@@ -105,7 +105,23 @@ var ErrNeedsLinux = errors.New("the Mac OS X media build needs Linux today: its 
 // CheckHost is nil when h can build media and run the guest, or else an
 // error naming every fact that fails. On an OS other than Linux it is
 // ErrNeedsLinux, naming that OS.
-func CheckHost(h Host) error {
+func CheckHost(h Host) error { return CheckHostFor(h, "") }
+
+// releaseFlags are the /proc/cpuinfo flags a release's guest needs of the
+// host, by release. Under KVM the guest runs the host's own instructions,
+// whatever its -cpu line says, and 10.14's kernel and libraries use SSE4.2
+// and POPCNT (docs/decisions/0047, item 5); without them it would hang or fault
+// at boot, long after the build started. 10.9's and 10.6's need nothing
+// beyond the documented KVM path.
+var releaseFlags = map[string][]string{"mojave": {"sse4_2", "popcnt"}}
+
+// releaseNames are the releases' versions, for a refusal's words.
+var releaseNames = map[string]string{"mojave": "10.14"}
+
+// CheckHostFor is CheckHost for a build of release (the media data
+// source's name for it: "", "mavericks", "snowleopard" or "mojave"):
+// CheckHost's facts, and the CPU flags that release's guest needs.
+func CheckHostFor(h Host, release string) error {
 	if !Supported(h) {
 		return fmt.Errorf("this host runs %s: %w", h.GOOS, ErrNeedsLinux)
 	}
@@ -113,6 +129,15 @@ func CheckHost(h Host) error {
 	for _, f := range Facts(h) {
 		if !f.OK {
 			failed = append(failed, f.Check+": "+f.Detail)
+		}
+	}
+	if need := releaseFlags[release]; len(need) > 0 {
+		info, _ := h.ReadFile("/proc/cpuinfo")
+		_, flags := CPUInfo(string(info))
+		for _, flag := range need {
+			if !strings.Contains(" "+flags+" ", " "+flag+" ") {
+				failed = append(failed, "cpu-flags: no "+flag+" in /proc/cpuinfo, which macOS "+releaseNames[release]+" needs of the host under KVM")
+			}
 		}
 	}
 	if len(failed) > 0 {
@@ -123,6 +148,9 @@ func CheckHost(h Host) error {
 
 // Check is CheckHost on this host.
 func Check() error { return CheckHost(Real()) }
+
+// CheckFor is CheckHostFor on this host.
+func CheckFor(release string) error { return CheckHostFor(Real(), release) }
 
 // CPUInfo is the first vendor_id and the first flags line of
 // /proc/cpuinfo's text.

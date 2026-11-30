@@ -271,7 +271,7 @@ type mediaBuilder interface {
 // the payload with internal/payload and the media on this host's
 // privops microVM.
 var (
-	hostCheck       = hostcheck.Check
+	hostCheck       = hostcheck.CheckFor
 	loadRegistry    = pins.Embedded
 	openSSHReleases = fetch.DefaultOpenSSHReleases
 	buildPayload    = payload.Build
@@ -296,8 +296,9 @@ func (d *Datasource) Execute() (cty.Value, error) {
 
 	// 1. The host, before anything: a CPU without VT-x or AMD-V, any
 	// vendor but Intel or AMD, or no writable /dev/kvm is refused by name,
-	// and so is any OS but Linux.
-	if err := hostCheck(); err != nil {
+	// and so is any OS but Linux; and a 10.14 build on a CPU without
+	// SSE4.2 or POPCNT.
+	if err := hostCheck(d.rel()); err != nil {
 		return null, err
 	}
 

@@ -1,6 +1,7 @@
 # Packer builder for old Mac OS X VMs
 
-Build a VM image, unattended, of Mac OS X 10.9 Mavericks or 10.6 Snow Leopard.
+Build a VM image, unattended, of Mac OS X 10.9 Mavericks, 10.6 Snow Leopard
+or macOS 10.14 Mojave.
 
 The image, and any box made from it, contain Apple's operating system.
 Never publish either one.
@@ -95,6 +96,22 @@ packer init .
 packer build -var installer=/path/to/your/dvd-image .
 ```
 
+### Mojave
+
+The build fetches Apple's 10.14.6 installer from Apple's software catalogue
+into your cache, and never republishes it. Your host's CPU needs SSE4.2 and
+POPCNT, which the build checks before it starts.
+
+To produce 10.14.6 with Security Update 2021-005 (`-var updates=none` for
+10.14.6 as it shipped):
+
+```sh
+packer init .
+packer build .
+```
+
+Apple's OpenSSH 7.9 stays; the family's OpenSSH is 10.9's alone.
+
 ### Watch a build
 
 A build runs headless. To see its screen, add `-var headless=false` to the
@@ -105,6 +122,7 @@ for the window; left empty it is `gtk`:
 packer build -var headless=false .                                         # Mavericks
 packer build -var headless=false -var base_box=mavericks-base .            # Aqua Transport
 packer build -var headless=false -var installer=/path/to/your/dvd-image .  # Snow Leopard
+packer build -var headless=false .                                         # Mojave
 packer build -var headless=false -var display=sdl .                        # another backend
 ```
 
@@ -122,6 +140,7 @@ vagrant plugin install vagrant-qemu
 vagrant box add --name mavericks output/mavericks-10.9.5-libvirt.box
 # or: vagrant box add --name mavericks output/mavericks-10.9.5-aquatransport-libvirt.box
 # or: vagrant box add --name snowleopard output/snowleopard-10.6-libvirt.box
+# or: vagrant box add --name mojave output/mojave-10.14.6-libvirt.box
 mkdir ~/mavericks-vm
 cd ~/mavericks-vm
 vagrant init mavericks
@@ -182,7 +201,9 @@ when it is not. Under KVM a level is what the guest is *told*: `none` makes
 the AVX family fault, but on a host with AVX2 every other instruction above
 a level still runs (`docs/decisions/0009`). Snow Leopard has no levels
 measured, so its box warns that it ignores `GUEST_MACOSX_CPU_ISA`, and
-boots its build's own CPU.
+boots its build's own CPU. A Mojave box takes all three levels, 10.9's
+lines, with `none` given POPCNT, which 10.14 needs; `avx` and `avx2` have
+not been booted on 10.14 yet.
 
 The window takes a keyboard and a pointer, on both releases. The pointer
 is a USB tablet, so the window needs no grab. It is not one to one: Apple's

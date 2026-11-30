@@ -198,6 +198,9 @@ jobs:
       - name: packer validate templates/snowleopard/
         run: packer validate -var installer=/your/own/disc.iso templates/snowleopard/
 
+      - name: packer validate templates/mojave/
+        run: packer validate templates/mojave/
+
       # base_box's validation needs five files and the base's current
       # Vagrantfile shape. Use the base template itself for this fixture:
       # validate checks its marker/device row, not Ruby or interpolation,

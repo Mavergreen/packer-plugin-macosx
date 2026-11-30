@@ -22,6 +22,7 @@ import (
 
 	"github.com/Mavergreen/packer-plugin-macosx/internal/config"
 	"github.com/Mavergreen/packer-plugin-macosx/internal/fetch"
+	"github.com/Mavergreen/packer-plugin-macosx/internal/hostcheck"
 	"github.com/Mavergreen/packer-plugin-macosx/internal/inputs"
 	"github.com/Mavergreen/packer-plugin-macosx/internal/pins"
 	"github.com/Mavergreen/packer-plugin-macosx/internal/store"
@@ -64,12 +65,19 @@ func (d *Datasource) OutputSpec() hcldec.ObjectSpec {
 
 var (
 	loadRegistry = pins.Embedded
-	link         = os.Link
+	// hostCheck refuses, before 6.5 GB of Apple's files come down, a host
+	// that could never run 10.14 (no SSE4.2 or POPCNT under KVM): the media
+	// data source checks it too, but only after this one has fetched.
+	hostCheck = hostcheck.CheckFor
+	link      = os.Link
 )
 
 func logf(format string, a ...any) { log.Printf("mojave-installer: "+format, a...) }
 
 func (d *Datasource) Execute() (cty.Value, error) {
+	if err := hostCheck("mojave"); err != nil {
+		return cty.NullVal(cty.EmptyObject), err
+	}
 	reg, err := loadRegistry()
 	if err != nil {
 		return cty.NullVal(cty.EmptyObject), err

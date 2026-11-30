@@ -68,9 +68,30 @@ func useRegistry(t *testing.T, base string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved := loadRegistry
+	saved, savedCheck := loadRegistry, hostCheck
 	loadRegistry = func() (*pins.Registry, error) { return reg, nil }
-	t.Cleanup(func() { loadRegistry = saved })
+	hostCheck = func(string) error { return nil }
+	t.Cleanup(func() { loadRegistry, hostCheck = saved, savedCheck })
+}
+
+// TestRefusesAHostWithoutWhat10_14NeedsBeforeDownloading: a host without
+// SSE4.2 or POPCNT is refused before 6.5 GB of Apple's files come down,
+// not after (the media data source, which needs them, runs only later).
+func TestRefusesAHostWithoutWhat10_14NeedsBeforeDownloading(t *testing.T) {
+	srv, n := fakeCDN(t, "")
+	useRegistry(t, srv.URL)
+	var asked string
+	hostCheck = func(r string) error { asked = r; return errors.New("this host's CPU lacks popcnt") }
+	_, err := execute(t, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "popcnt") {
+		t.Fatalf("got %v, want the host check's refusal", err)
+	}
+	if asked != "mojave" {
+		t.Errorf("asked the host check for %q, want mojave", asked)
+	}
+	if got := atomic.LoadInt32(n); got != 0 {
+		t.Errorf("fetched %d files before refusing", got)
+	}
 }
 
 // TestLinkOrCopyStreamsAcrossFilesystems: where no hard link can be made,

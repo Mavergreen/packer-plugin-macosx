@@ -228,13 +228,13 @@ func newWorld(t *testing.T) *world {
 	w.mb = &fakeMedia{t: t}
 	saved := []any{hostCheck, loadRegistry, openSSHReleases, buildPayload, newMediaBuilder}
 	t.Cleanup(func() {
-		hostCheck = saved[0].(func() error)
+		hostCheck = saved[0].(func(string) error)
 		loadRegistry = saved[1].(func() (*pins.Registry, error))
 		openSSHReleases = saved[2].(string)
 		buildPayload = saved[3].(func(context.Context, proc.Runner, payload.Config, string, func(string, ...any)) (string, error))
 		newMediaBuilder = saved[4].(func(config.Paths, time.Duration) (mediaBuilder, error))
 	})
-	hostCheck = func() error { return nil }
+	hostCheck = func(string) error { return nil }
 	loadRegistry = func() (*pins.Registry, error) { return reg, nil }
 	openSSHReleases = srv.URL + "/openssh"
 	buildPayload = func(_ context.Context, _ proc.Runner, c payload.Config, out string, _ func(string, ...any)) (string, error) {
@@ -617,7 +617,7 @@ func TestOpenSSHOffFetchesNoOpenSSH(t *testing.T) {
 
 func TestAFailingHostCheckStopsEverything(t *testing.T) {
 	w := newWorld(t)
-	hostCheck = func() error { return errors.New("kvm-device: /dev/kvm does not exist") }
+	hostCheck = func(string) error { return errors.New("kvm-device: /dev/kvm does not exist") }
 	newMediaBuilder = func(config.Paths, time.Duration) (mediaBuilder, error) {
 		t.Fatal("the media builder was made on a host that failed the check")
 		return nil, nil
@@ -1041,5 +1041,20 @@ func TestMojaveListingNamesItsReleaseAndInstaller(t *testing.T) {
 	}
 	if !hook {
 		t.Errorf("10.14's listing does not name its hook: %v", rows)
+	}
+}
+
+// TestTheHostCheckIsForTheRelease: the host check is asked about the
+// release being built, so a 10.14 build can refuse a host without POPCNT
+// while a 10.9 build on it goes ahead (internal/hostcheck).
+func TestTheHostCheckIsForTheRelease(t *testing.T) {
+	newWorld(t)
+	var asked []string
+	hostCheck = func(rel string) error { asked = append(asked, rel); return errors.New("stop here") }
+	for _, d := range []*Datasource{{}, {release: "snowleopard"}, {release: "mojave"}} {
+		d.Execute()
+	}
+	if want := []string{"mavericks", "snowleopard", "mojave"}; strings.Join(asked, " ") != strings.Join(want, " ") {
+		t.Fatalf("hostCheck asked about %v, want %v", asked, want)
 	}
 }
