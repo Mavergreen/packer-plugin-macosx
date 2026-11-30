@@ -5,6 +5,7 @@
 #
 #   Passed: every step, <N> restarts
 #   Passed: every step that applies, <N> restarts; not applicable: <step>, ...
+#   Passed: every step that applies, <N> restarts; known issues: <step>, ...[; not applicable: ...]
 #   Regression: <step> -- <note>
 #   No clear regression: CI itself failed at <step> -- <note>
 #   No clear regression: main fails it too -- the control failed <step> -- <note>
@@ -12,8 +13,14 @@
 #   Failed: <step> -- <note> (no control run; run bin/gate.sh on main to compare)
 #
 # A step is not applicable (n/a) where the release has nothing for it to check, with the reason
-# as its note: on a 10.6 run, build-layer and reach alone (bin/gate.sh, docs/decisions/0014). It
-# is neither a pass nor a failure; no other step may be one, and on a 10.9 run none may.
+# as its note: on a 10.6 run, build-layer alone (bin/gate.sh, docs/decisions/0014), and reach in a
+# 10.6 control run from before boxes named their capabilities. It is neither a pass nor a failure;
+# no other step may be one, and on a 10.9 run none may.
+#
+# A step is known where it found only what the box does not promise (docs/decisions/0050): a
+# check proving a capability the box does not declare, or reports of a kind it does not promise
+# to be free of, its note saying what. It passes the verdict, which lists it, as does a Known
+# issues section; only health, reach, host-uuid and the restarts can be one.
 #
 # The last Failed is for one directory alone (a local run, no control asked for) whose first
 # non-pass is a fail. Given two directories, a missing or broken control is "the control could
@@ -53,7 +60,7 @@ ctl_requested=false
 validate() {
     awk -F'\t' '
         NF != 4 { printf "line %d has %d columns, want 4\n", NR, NF; exit }
-        $2 !~ /^(pass|fail|infra|skip|n\/a)$/ { printf "line %d has result \"%s\", want pass|fail|infra|skip|n/a\n", NR, $2; exit }
+        $2 !~ /^(pass|fail|infra|skip|n\/a|known)$/ { printf "line %d has result \"%s\", want pass|fail|infra|skip|n/a|known\n", NR, $2; exit }
     ' "$1"
 }
 
@@ -89,7 +96,9 @@ structure() {
         if ($2 == "n/a" && rel != "10.6") bad($1, "line " NR ": " $1 " is n/a on a " rel " run, where every step applies")
         if ($2 == "n/a" && $1 != "build-layer" && $1 != "reach") bad($1, "line " NR ": " $1 " is n/a, which only build-layer and reach can be")
         if ($2 == "n/a" && $4 == "") bad($1, "line " NR ": n/a with no reason")
-        if ($2 != "pass" && $2 != "n/a") broke = 1
+        if ($2 == "known" && $1 !~ /^(health|reach|host-uuid|restart-[0-9]+)$/) bad($1, "line " NR ": " $1 " is known, which only health, reach, host-uuid and the restarts can be")
+        if ($2 == "known" && $4 == "") bad($1, "line " NR ": known with no note")
+        if ($2 != "pass" && $2 != "n/a" && $2 != "known") broke = 1
     }
     END {
         if (found) exit
@@ -104,9 +113,14 @@ structure() {
 }
 
 # first_nonpass <steps.tsv>: prints "step<TAB>result<TAB>note", or nothing. A step not
-# applicable is neither.
+# applicable, or known, is neither.
 first_nonpass() {
-    awk -F'\t' '$2 != "pass" && $2 != "n/a" { print $1 "\t" $2 "\t" $4; exit }' "$1"
+    awk -F'\t' '$2 != "pass" && $2 != "n/a" && $2 != "known" { print $1 "\t" $2 "\t" $4; exit }' "$1"
+}
+
+# known_issues <steps.tsv>: a Known issues section, one line per known step, or nothing.
+known_issues() {
+    awk -F'\t' '$2 == "known" { if (!n++) printf "\n## Known issues\n\nWhat the box does not promise (docs/decisions/0050), found and kept:\n\n"; printf "- %s: %s\n", $1, $4 }' "$1"
 }
 
 note_or_none() { if [ -n "$1" ]; then printf '%s' "$1"; else printf '(no note)'; fi; }
@@ -158,8 +172,9 @@ c_fnp=$(first_nonpass "$cand_tsv")
 if [ -z "$c_fnp" ]; then
     n=$(awk -F'\t' '$1 ~ /^restart-/ { n++ } END { print n + 0 }' "$cand_tsv")
     na=$(awk -F'\t' '$2 == "n/a" { printf "%s%s", s, $1; s = ", " }' "$cand_tsv")
-    if [ -n "$na" ]; then
-        verdict="Passed: every step that applies, $n restarts; not applicable: $na"
+    kn=$(awk -F'\t' '$2 == "known" { printf "%s%s", s, $1; s = ", " }' "$cand_tsv")
+    if [ -n "$na$kn" ]; then
+        verdict="Passed: every step that applies, $n restarts${kn:+; known issues: $kn}${na:+; not applicable: $na}"
     else
         verdict="Passed: every step, $n restarts"
     fi
@@ -207,6 +222,8 @@ EOF2
 fi
 
 printf '%s\n' "$verdict"
+[ ! -s "$cand/capabilities.txt" ] || printf '\nCapabilities: %s\n' "$(cat "$cand/capabilities.txt")"
+known_issues "$cand_tsv"
 table "Candidate ($cand_rel)" "$cand_tsv"
 [ -z "$ctl_tsv" ] || table "Control ($ctl_rel)" "$ctl_tsv"
 if [ -n "${c_step:-}" ]; then

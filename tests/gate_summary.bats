@@ -40,7 +40,7 @@ full() {
             if [ "${o%%:*}" = "$st" ]; then ov=${o#*:}; res=${ov%%:*}; note=${ov#*:}; fi
         done
         if [ "$broke" = 1 ]; then res=skip; note=; fi
-        [ "$res" = pass ] || [ "$res" = n/a ] || broke=1
+        [ "$res" = pass ] || [ "$res" = n/a ] || [ "$res" = known ] || broke=1
         args+=("$st:$res:$note")
     done
     mkrun "$name" "${args[@]}"
@@ -307,25 +307,65 @@ allpass() { full "$1"; }
 # the notes bin/gate.sh writes for 10.6's two n/a steps, read from it so they never drift
 sl_note() { sed -n "s/^ *$1) echo \"\(.*\)\" ;;\$/\1/p" "$REPO/bin/gate.sh"; }
 
-# sl <name> [step:result:note]...: a 10.6 run (full's), its release.txt saying so, build-layer and
-# reach n/a with gate.sh's notes
+# The note a 10.6 run's reach had as n/a, before boxes named their capabilities: a control run
+# from then is still read.
+OLD_REACH_NOTE="10.6 has no TLS layer yet (G5): its curl, on OpenSSL 0.9.8, fails all three hosts with a TLS protocol-version alert (MEASURED 2026-10-29)"
+
+# sl <name> [step:result:note]...: a 10.6 run (full's), its release.txt saying so, build-layer n/a
+# with gate.sh's note
 sl() {
     local name=$1 d
     shift
-    d=$(full "$name" "build-layer:n/a:$(sl_note build-layer)" "reach:n/a:$(sl_note reach)" "$@")
+    d=$(full "$name" "build-layer:n/a:$(sl_note build-layer)" "$@")
     echo 10.6 > "$d/release.txt"
     printf '%s\n' "$d"
 }
 
-@test "a 10.6 run: build-layer and reach not applicable, with their reasons, passes and names them" {
+@test "a 10.6 run: build-layer not applicable, with its reason, passes and names it" {
     [ -n "$(sl_note build-layer)" ]
-    [ -n "$(sl_note reach)" ]
+    [ -z "$(sl_note reach)" ]
     c=$(sl cand)
     run "$S" "$c"
     [ "$status" -eq 0 ]
-    [ "${lines[0]}" = "Passed: every step that applies, 3 restarts; not applicable: build-layer, reach" ]
+    [ "${lines[0]}" = "Passed: every step that applies, 3 restarts; not applicable: build-layer" ]
     [[ "$output" == *"| build-layer | n/a | 3 | $(sl_note build-layer) |"* ]] || false
-    [[ "$output" == *"| reach | n/a | 3 | $(sl_note reach) |"* ]] || false
+}
+
+@test "a 10.6 run from before capabilities, its reach n/a, is still read" {
+    c=$(sl cand "reach:n/a:$OLD_REACH_NOTE")
+    run "$S" "$c"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "Passed: every step that applies, 3 restarts; not applicable: build-layer, reach" ]
+}
+
+@test "known steps pass the verdict, which names them, and are listed under Known issues with their notes" {
+    c=$(sl cand "reach:known:known: FAIL reach: https://github.com/" "restart-2:known:restart 2 of 3: health known -- known reports: x.shutdownStall")
+    echo "ssh sudo" > "$c/capabilities.txt"
+    run "$S" "$c"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "Passed: every step that applies, 3 restarts; known issues: reach, restart-2; not applicable: build-layer" ]
+    [[ "$output" == *$'\nCapabilities: ssh sudo\n'* ]] || false
+    [[ "$output" == *$'## Known issues'* ]] || false
+    [[ "$output" == *"- reach: known: FAIL reach: https://github.com/"* ]] || false
+    [[ "$output" == *"- restart-2: restart 2 of 3: health known -- known reports: x.shutdownStall"* ]] || false
+}
+
+@test "a known step is never the first non-pass: a later fail is the verdict" {
+    c=$(full cand "health:known:known reports: x.crash" "shutdown:fail:did not power off")
+    run "$S" "$c"
+    [ "$status" -eq 1 ]
+    [ "${lines[0]}" = "Failed: shutdown -- did not power off (no control run; run bin/gate.sh on main to compare)" ]
+}
+
+@test "known on a step that proves no capability, or with no note, is malformed" {
+    c=$(full cand "versions:known:x")
+    run --separate-stderr "$S" "$c"
+    [ "$status" -eq 2 ]
+    [[ "$stderr" == *"versions is known, which only health, reach, host-uuid and the restarts can be"* ]] || false
+    c=$(full cand2 "reach:known:")
+    run --separate-stderr "$S" "$c"
+    [ "$status" -eq 2 ]
+    [[ "$stderr" == *"known with no note"* ]] || false
 }
 
 @test "a step not applicable is never the first non-pass: a later fail is the verdict" {
@@ -401,7 +441,7 @@ sl() {
 }
 
 @test "n/a only on a 10.6 run: a 10.9 run, or one with no release.txt (10.9, from before), is malformed" {
-    c=$(full cand "build-layer:n/a:$(sl_note build-layer)" "reach:n/a:$(sl_note reach)")
+    c=$(full cand "build-layer:n/a:$(sl_note build-layer)" "reach:n/a:$OLD_REACH_NOTE")
     echo 10.9 > "$c/release.txt"
     run --separate-stderr "$S" "$c"
     [ "$status" -eq 2 ]

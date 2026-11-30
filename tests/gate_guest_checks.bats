@@ -546,3 +546,46 @@ ERROR35='configd[13]: _CFGetHostUUIDString: unable to determine UUID for host. E
     run sh "$SCRIPT" host-uuid
     [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+# A kind written known:<kind> is one the box does not promise to be free of (docs/decisions/0050):
+# its reports are kept and listed, and never fail health.
+@test "health: a known: kind's reports are listed as known, and do not fail" {
+    report 'diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall'
+    report 'configd_2026-10-12-101500_host.crash'
+    run sh "$SCRIPT" health "$ALLOW" $WANT crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL reports: configd_2026-10-12-101500_host.crash"* ]] || false
+    [ "$(printf '%s\n' "$output" | grep '^FAIL reports: ')" = "FAIL reports: configd_2026-10-12-101500_host.crash" ]
+    [[ "$output" == *"known reports: diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall"* ]] || false
+    run sh "$SCRIPT" health "$ALLOW" $WANT known:crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok reports"* ]] || false
+    [[ "$output" == *"known reports: configd_2026-10-12-101500_host.crash, diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall"* ]] || { echo "$output"; false; }
+}
+
+@test "health: an allowlisted report of a known: kind is not even listed" {
+    report 'configd_2026-10-12-101500_host.crash'
+    printf 'configd\tcrash\treason\n' >> "$ALLOW"
+    run sh "$SCRIPT" health "$ALLOW" $WANT known:crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"known reports"* ]] || false
+}
+
+@test "health: a panic fails, and launchd's crash sample, whatever else is known" {
+    report 'Kernel_2026-10-12-101600_host.panic'
+    run sh "$SCRIPT" health "$ALLOW" $WANT known:crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL reports: Kernel_2026-10-12-101600_host.panic"* ]] || false
+    rm "$GUEST_MACOSX_GATE_ROOT/Library/Logs/DiagnosticReports/Kernel_2026-10-12-101600_host.panic"
+    : > "$GUEST_MACOSX_GATE_ROOT/var/log/launchd-pid1.crash"
+    run sh "$SCRIPT" health "$ALLOW" $WANT known:crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"launchd-pid1.crash"* ]] || false
+}
+
+@test "health: only crash and shutdownStall can be known: the floor's kinds, or a kind nobody judges, are a usage error" {
+    for k in known:panic known:hang known:spin known:diag known:newkind known:; do
+        run sh "$SCRIPT" health "$ALLOW" $WANT crash hang panic spin diag "$k"
+        [ "$status" -eq 2 ] || { echo "$k: $output"; false; }
+    done
+}

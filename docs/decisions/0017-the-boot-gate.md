@@ -69,11 +69,16 @@ The first line of the summary is one of (`bin/gate-summary.sh`):
 
     Passed: every step, <N> restarts
     Passed: every step that applies, <N> restarts; not applicable: <step>, ...
+    Passed: every step that applies, <N> restarts; known issues: <step>, ...[; not applicable: ...]
     Regression: <step> -- <note>
     No clear regression: CI itself failed at <step> -- <note>
     No clear regression: main fails it too -- the control failed <step> -- <note>
     No clear regression: the control could not run -- <step> -- <note>
     Failed: <step> -- <note> (no control run; run bin/gate.sh on main to compare)
+
+A known step found only what the box does not promise
+(`docs/decisions/0050`); it passes, and the summary lists it under Known
+issues with the box's capabilities.
 
 `Regression` needs a control: when the candidate fails a check, the same
 gate runs on the control's tree, and only a control that passed that step

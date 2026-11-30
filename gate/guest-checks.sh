@@ -8,7 +8,8 @@
 #                                       (no Aqua Transport pin: 10.6, which has no layer yet)
 #   health <allowlist-file> <os> <build> <kind>...
 #                                       (the release and build bin/gate.sh expects, and the kinds
-#                                       of report it judges and keeps)
+#                                       of report it judges and keeps; known:<kind> lists that
+#                                       kind's reports as `known reports: ...` instead of failing)
 #   host-uuid
 #   reach
 #   boottime
@@ -179,7 +180,19 @@ cmd_health() {
     WANT_BUILD=$3
     shift 3
     # The one list of report kinds, bin/gate.sh's: what it judges is what it keeps as evidence.
-    KINDS="$*"
+    # A kind written known:<kind> is one the box does not promise to be free of, so its reports are
+    # listed as known and never fail (docs/decisions/0050). Only crash and shutdownStall can be:
+    # the others are the floor every box keeps.
+    KINDS=
+    KNOWN=
+    for k in "$@"; do
+        case $k in
+            known:crash|known:shutdownStall) KINDS="$KINDS ${k#known:}"; KNOWN="$KNOWN ${k#known:}" ;;
+            known:*) echo "health: ${k#known:} cannot be known: only crash and shutdownStall" >&2; exit 2 ;;
+            *) KINDS="$KINDS $k" ;;
+        esac
+    done
+    KINDS=${KINDS# }
     os=$(sw_vers -productVersion 2>/dev/null)
     build=$(sw_vers -buildVersion 2>/dev/null)
     if [ "$os" = "$WANT_OS" ] && [ "$build" = "$WANT_BUILD" ]; then
@@ -208,6 +221,7 @@ cmd_health() {
     # The glob skips dotfiles, deliberately. Every file there is judged: one of a kind the gate
     # does not know fails too, said so, since the gate cannot keep it as evidence.
     bad=
+    known=
     for f in "$ROOT"/Library/Logs/DiagnosticReports/* "$ROOT"/Users/*/Library/Logs/DiagnosticReports/*; do
         [ -f "$f" ] || continue
         name=${f##*/}
@@ -220,6 +234,9 @@ cmd_health() {
         if [ "$refused" -eq 0 ] && [ "$kind" != panic ] && allowed "$proc" "$kind"; then
             continue
         fi
+        case " $KNOWN " in
+            *" $kind "*) known="${known:+$known, }$name"; continue ;;
+        esac
         bad="${bad:+$bad, }$name"
     done
     # And launchd's own: when pid 1 crashes, 10.6's launchd samples itself into this file and
@@ -235,6 +252,7 @@ cmd_health() {
     else
         ok reports
     fi
+    [ -z "$known" ] || echo "known reports: $known"
 }
 
 cmd_reach() {
