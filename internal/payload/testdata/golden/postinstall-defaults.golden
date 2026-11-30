@@ -2693,7 +2693,10 @@ chmod 644 "$DAEMON" 2>/dev/null
 # too, because the installer environment's root IS the media (that is why
 # OSInstall.collection can name /System/Installation/Packages/...), and a
 # second candidate costs nothing next to an install that silently ships no
-# SSH.
+# SSH. 10.14 runs this at the installed system's first boot instead, from
+# wherever installd put the package, with the media mounted beside it: a
+# third candidate is the media's guest-macosx directory, where
+# internal/media puts 10.14's packages, and which no other release has.
 #
 # TWO DESTINATIONS, NOT ONE.
 #
@@ -2723,7 +2726,8 @@ carry_pkgs() {
         [ -n "$pkgname" ] || continue
         copied=no
         for dir in "${GUEST_MACOSX_PKG_PATH%/*}" \
-                   /System/Installation/Packages; do
+                   /System/Installation/Packages \
+                   "${GUEST_MACOSX_MEDIA_FILES:-/Volumes/macOS Base System/guest-macosx}"; do
             if [ -f "$dir/$pkgname" ]; then
                 if cp "$dir/$pkgname" "$_dest/$pkgname"; then
                     copied=yes

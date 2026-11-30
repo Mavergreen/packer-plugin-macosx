@@ -29,15 +29,47 @@ func xmlEscape(s string) string {
 }
 
 // buildXar writes a xar archive whose members are stored raw, from a
-// fixed TOC template.
+// fixed TOC template. A member named "dir/name" is written inside a
+// directory entry "dir", as a product archive holds its component.
 func buildXar(members []member) ([]byte, error) {
 	ms := append([]member(nil), members...)
 	sort.Slice(ms, func(i, j int) bool { return ms[i].Name < ms[j].Name })
 	var heap bytes.Buffer
 	heap.Write(make([]byte, sha1.Size)) // the TOC's own checksum goes here
 	var entries strings.Builder
-	for i, m := range ms {
-		id := i + 1
+	id := 0
+	open := ""
+	for _, m := range ms {
+		dir, name := "", m.Name
+		if i := strings.LastIndex(m.Name, "/"); i >= 0 {
+			dir, name = m.Name[:i], m.Name[i+1:]
+		}
+		if dir != open {
+			if open != "" {
+				entries.WriteString("  </file>\n")
+			}
+			if strings.Contains(dir, "/") {
+				return nil, fmt.Errorf("%s: only one directory level is supported", m.Name)
+			}
+			if dir != "" {
+				id++
+				fmt.Fprintf(&entries, "  <file id=\"%d\">\n"+
+					"   <ctime>%s</ctime>\n"+
+					"   <mtime>%s</mtime>\n"+
+					"   <atime>%s</atime>\n"+
+					"   <group>wheel</group>\n"+
+					"   <gid>0</gid>\n"+
+					"   <user>root</user>\n"+
+					"   <uid>0</uid>\n"+
+					"   <mode>0755</mode>\n"+
+					"   <deviceno>0</deviceno>\n"+
+					"   <inode>%d</inode>\n"+
+					"   <type>directory</type>\n"+
+					"   <name>%s</name>\n", id, epoch, epoch, epoch, id, xmlEscape(dir))
+			}
+			open = dir
+		}
+		id++
 		offset := heap.Len()
 		heap.Write(m.Data)
 		d := sha1.Sum(m.Data)
@@ -64,7 +96,10 @@ func buildXar(members []member) ([]byte, error) {
 			"   <type>file</type>\n"+
 			"   <name>%s</name>\n"+
 			"  </file>\n",
-			id, len(m.Data), offset, len(m.Data), sum, sum, epoch, epoch, epoch, m.Mode, id, xmlEscape(m.Name))
+			id, len(m.Data), offset, len(m.Data), sum, sum, epoch, epoch, epoch, m.Mode, id, xmlEscape(name))
+	}
+	if open != "" {
+		entries.WriteString("  </file>\n")
 	}
 	toc := fmt.Sprintf("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"+
 		"<xar>\n"+
@@ -169,6 +204,46 @@ func flatPackage(postinstall []byte, identifier, version string) ([]byte, error)
 		{Name: "PackageInfo", Mode: 0o644, Data: packageInfo(identifier, version)},
 		{Name: "Scripts", Mode: 0o644, Data: scripts},
 	})
+}
+
+// componentDir is the directory a product archive keeps its one
+// component in: the identifier with its dots made dashes, then ".pkg".
+func componentDir(identifier string) string {
+	return strings.ReplaceAll(identifier, ".", "-") + ".pkg"
+}
+
+// ProductArchive wraps a component package (flatPackage's) in the
+// product archive 10.14's startosinstall --installpackage takes: a
+// Distribution naming the component, and the component's members in a
+// directory of their own. It is unsigned, as 10.14.6 accepts it
+// (MEASURED 2026-11-29).
+func ProductArchive(component []byte, identifier, version string) ([]byte, error) {
+	_, members, err := readXar(component)
+	if err != nil {
+		return nil, fmt.Errorf("the component: %w", err)
+	}
+	dir := componentDir(identifier)
+	dist := "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+		"<installer-gui-script minSpecVersion=\"2\">\n" +
+		"    <title>" + xmlEscape(identifier) + "</title>\n" +
+		"    <options customize=\"never\" rootVolumeOnly=\"true\"/>\n" +
+		"    <choices-outline>\n" +
+		"        <line choice=\"default\"/>\n" +
+		"    </choices-outline>\n" +
+		"    <choice id=\"default\" title=\"" + xmlEscape(identifier) + "\">\n" +
+		"        <pkg-ref id=\"" + xmlEscape(identifier) + "\"/>\n" +
+		"    </choice>\n" +
+		"    <pkg-ref id=\"" + xmlEscape(identifier) + "\" version=\"" + xmlEscape(version) + "\" onConclusion=\"none\">#" + dir + "</pkg-ref>\n" +
+		"</installer-gui-script>\n"
+	ms := []member{{Name: "Distribution", Mode: 0o644, Data: []byte(dist)}}
+	for _, n := range []string{"PackageInfo", "Scripts"} {
+		b, ok := members[n]
+		if !ok {
+			return nil, fmt.Errorf("the component has no %s", n)
+		}
+		ms = append(ms, member{Name: dir + "/" + n, Mode: 0o644, Data: b})
+	}
+	return buildXar(ms)
 }
 
 // hasXarMagic reports whether path starts with "xar!", the magic every
