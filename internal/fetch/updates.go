@@ -40,6 +40,25 @@ var snowLeopardSources = map[string][]string{
 	),
 }
 
+// mojaveSources is 10.14's: Security Update 2021-005 Mojave's OS package
+// alone (assets/pins/sources.tsv says why).
+var mojaveSources = map[string][]string{
+	"none":     nil,
+	"security": {"apple-secupd-2021-005-mojave"},
+}
+
+// MojaveInstallerNames is the registry rows of 10.14.6's full installer,
+// catalogue product 061-26589: every file its English distribution names,
+// then the distribution, which assembles them.
+func MojaveInstallerNames() []string {
+	return []string{
+		"apple-mojave-installassistantauto", "apple-mojave-installesddmg", "apple-mojave-installesddmg-chunklist",
+		"apple-mojave-recoveryhdmetadmg", "apple-mojave-basesystem-dmg", "apple-mojave-basesystem-chunklist",
+		"apple-mojave-applediagnostics-dmg", "apple-mojave-applediagnostics-chunklist", "apple-mojave-installinfo",
+		"apple-mojave-osinstall-mpkg", "apple-mojave-majorosinfo", "apple-mojave-dist",
+	}
+}
+
 // comboMembers is the 10.6.8 combo product's packages, in its
 // distribution's order, then the one package of the product that the
 // distribution does not name.
@@ -63,11 +82,14 @@ func isMember(name string) bool { return slices.Contains(comboMembers(), name) }
 func UpdateNames(selection string) ([]string, error) { return UpdateNamesFor("mavericks", selection) }
 
 // UpdateNamesFor is a release's updates selection's packages, in install
-// order: "mavericks" or "snowleopard".
+// order: "mavericks", "snowleopard" or "mojave".
 func UpdateNamesFor(release, selection string) ([]string, error) {
 	sources := updateSources
-	if release == "snowleopard" {
+	switch release {
+	case "snowleopard":
 		sources = snowLeopardSources
+	case "mojave":
+		sources = mojaveSources
 	}
 	names, ok := sources[selection]
 	if !ok {

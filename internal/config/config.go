@@ -19,9 +19,10 @@ var UpdateChoices = []string{"none", "security", "all"}
 
 // UpdateChoicesFor is a release's updates choices: Mavericks' are
 // UpdateChoices; Snow Leopard has no "all", since no 10.6 application
-// updates are chosen.
+// updates are chosen, nor has Mojave, whose one update is its last
+// security update.
 func UpdateChoicesFor(release string) []string {
-	if release == "snowleopard" {
+	if release == "snowleopard" || release == "mojave" {
 		return []string{"none", "security"}
 	}
 	return UpdateChoices
