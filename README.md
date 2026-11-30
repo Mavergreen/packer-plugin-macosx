@@ -213,6 +213,35 @@ guest's pointer lands about 1.18 times as far from the centre of the
 screen as the host's, and reaches each edge a little before the host's
 pointer leaves the window (`docs/decisions/0035`).
 
+## What each box can do
+
+Each box names, on a line of its Vagrantfile, the capabilities it keeps:
+promises a person or a job can rely on. The boot gate holds the box to
+each one it names, and to a floor every box keeps: it never hangs or
+panics, and it comes back from every boot, restart and shutdown. A box
+that does not name a capability does not promise it; what the gate finds
+there is kept and listed as a known issue, not hidden
+(`docs/decisions/0050`). The list is `lib/capabilities.tsv`.
+
+| Capability | Promise | Mavericks | Mavericks with Aqua Transport | Snow Leopard | Mojave |
+| --- | --- | --- | --- | --- | --- |
+| `ssh` | log in over SSH as the box user | ✓ | ✓ | ✓ | ✓ |
+| `modern-ssh` | plain ssh and vagrant ssh work, no legacy algorithms re-enabled | ✓ | ✓ | — | ✓ |
+| `sudo` | a script runs root commands without a password | ✓ | ✓ | ✓ | ✓ |
+| `security-updates` | the release's last security update is installed | ✓ | ✓ | ✓ | ✓ |
+| `quiet-diagnostics` | no crash reports beyond the allowlist | ✓ | ✓ | ✓ | — |
+| `prompt-shutdown` | shuts down in seconds at any uptime | ✓ | ✓ | ✓ | — |
+| `distinct-identity` | its own host UUID and MAC | ✓ | ✓ | ✓ | — |
+| `outbound-tls` | modern TLS to today's servers | — | ✓ | — | — |
+
+Two are yours to choose when you build: `updates = "none"` leaves out the
+updates, and with them `security-updates`; the Aqua Transport layer adds
+`outbound-tls` to Mavericks. Mojave's shutdowns within about two minutes
+of its boot can stall for up to 40 seconds, the first of its known issues
+(`docs/decisions/0050`); it has not yet been measured for the others it
+lacks. To have the gate refuse a box that lacks what you need, before it
+boots: `bin/gate.sh --needs prompt-shutdown,outbound-tls`.
+
 ## Known limits
 
 - About 2% of cold Mavericks builds on GitHub's AMD EPYC 7763 runners
@@ -248,7 +277,8 @@ bin/gate.sh --installer /path/to/your/dvd-image
 Without `--installer` it refuses, and says how to go on. The other options
 are `--work-dir` (default below), `--evidence-dir` (default `evidence/` in
 the work directory), `--restarts` (10), `--packer-cache` (default a fresh
-one in the work directory) and `--ssh-port` (2223, which must be free). To
+one in the work directory), `--ssh-port` (2223, which must be free) and
+`--needs` (capabilities the box must name, above). To
 gate one release on purpose:
 
 ```sh
@@ -260,9 +290,11 @@ The verdict is the first line of `evidence/summary.md` under the work
 directory (`${MAVERICKS_BUILD_ROOT:-${TMPDIR:-/tmp}/mm-build}/gate` by
 default). It passes only when both releases pass, and each release's own
 evidence and verdict are in `evidence/10.9/` and `evidence/10.6/`. A Snow
-Leopard run has no Aqua Transport layer to build or to reach the network
-with, so it marks those two steps not applicable, saying why
-(`docs/decisions/0014`), and runs every other check as Mavericks does. The
+Leopard run has no Aqua Transport layer to build, so it marks that step not
+applicable, saying why (`docs/decisions/0014`), and runs every other check
+as Mavericks does. Its box does not name `outbound-tls`, so its failing
+`reach` is a known issue: the verdict names it, and `summary.md` lists it
+with the box's capabilities. The
 evidence never holds an image, a box or your disc, and the gate reads the
 disc where it is. A build that fails after QEMU started also leaves, in the
 release's evidence directory under `build-base/` or `build-layer/`, what shows
