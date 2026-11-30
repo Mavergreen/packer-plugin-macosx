@@ -171,13 +171,16 @@ for j in [j for j in list(jobs) + list(legs) if "steps" in job(j)]:
 '
 }
 
-@test "the gate jobs set up go, packer 1.16.2 as ci.yml does, shipyard and the host" {
+@test "the gate jobs set up go, ci.yml's one packer, shipyard and the host" {
     py '
 civ = [s["with"]["version"] for s in ci["jobs"]["template"]["steps"] if s.get("uses", "").startswith("hashicorp/setup-packer@")]
 cia = [s["uses"] for s in ci["jobs"]["template"]["steps"] if s.get("uses", "").startswith("hashicorp/setup-packer@")]
 for j in LEGS:
     p = uses(j, "hashicorp/setup-packer")
-    assert [s["uses"] for s in p] == cia and [s["with"]["version"] for s in p] == civ == ["1.16.2"], (j, p)
+    # one version, the one in ci.yml, wherever Renovate moved it; never named in a step, where a bump
+    # would leave it stale
+    assert len(civ) == 1 and [s["uses"] for s in p] == cia and [s["with"]["version"] for s in p] == civ, (j, p)
+    assert all(s.get("name") == "Set up Packer" for s in p), (j, p)
     assert uses(j, "actions/setup-go"), j
     assert uses(j, "Mavergreen/shipyard/.github/actions/install"), j
     hs = [s for s in steps(j) if s.get("run", "").strip() == "bin/gate-host-setup.sh"]
