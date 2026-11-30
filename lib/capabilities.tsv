@@ -1,0 +1,12 @@
+# The capabilities a box can declare, spelled here alone (docs/decisions/0050). A box's Vagrantfile
+# names the ones it keeps on its one '# guest-macosx-capabilities: ' line; bin/gate-vm.sh refuses a
+# name not here, and bin/gate.sh holds a box to each one it declares. No row without a check.
+# name	group	promise	what proves it
+ssh	access	log in over SSH as the box user	every gate step drives the guest over SSH
+modern-ssh	access	plain ssh and vagrant ssh work, no legacy algorithms re-enabled	bin/gate-vm.sh connects with no ssh-rsa or ssh-dss options
+sudo	access	a script runs root commands without a password	the template's verify.sh, and the gate's sudo shutdowns
+security-updates	software	the release's last security update is installed	verify.sh with UPDATES=security, and health's OS build
+quiet-diagnostics	lifecycle	no crash reports beyond the allowlist	health: crash reports, after boot and every restart
+prompt-shutdown	lifecycle	shuts down in seconds at any uptime	health: shutdownStall reports, after every restart
+distinct-identity	lifecycle	its own host UUID and MAC	the host-uuid step
+outbound-tls	software	modern TLS to today's servers	the reach step

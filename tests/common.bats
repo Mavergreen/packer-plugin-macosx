@@ -215,3 +215,15 @@ STUB
     [ "$(cat "$d/a/sym/x")" = b ]
     [ "$(real_path "$d/a/sym/x")" = "$(cd -P "$d/b" && pwd)/disc" ]
 }
+
+@test "capabilities are spelled once, in lib/capabilities.tsv, and known_capability takes exactly those" {
+    set -o pipefail
+    known_capability ssh
+    known_capability outbound-tls
+    for c in '' teleport 'ssh sudo' SSH; do
+        run known_capability "$c"
+        [ "$status" -eq 1 ]
+    done
+    [ "$(capability_names | tr '\n' ' ')" = "ssh modern-ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity outbound-tls " ]
+    [ "$(capabilities_said)" = "ssh, modern-ssh, sudo, security-updates, quiet-diagnostics, prompt-shutdown, distinct-identity or outbound-tls" ]
+}
