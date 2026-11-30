@@ -114,6 +114,12 @@ releases_said() {
     printf '%s\n' "$GUEST_MACOSX_RELEASES" | sed -e 's/ \([^ ]*\)$/ or \1/' -e 's/ \([^ ]*\) or/, \1 or/g'
 }
 
+# has_capability <name>: CAPABILITIES, the box's (bin/gate-vm.sh's boot reads them), names it.
+has_capability() {
+    case " ${CAPABILITIES:-} " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
 # The capabilities a box can declare: lib/capabilities.tsv's names, in its order (docs/decisions/0050).
 capability_names() {
     local name rest
