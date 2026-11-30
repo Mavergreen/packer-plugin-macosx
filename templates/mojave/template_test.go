@@ -271,6 +271,18 @@ func TestTheBuildsGuestReachesNothingOffLink(t *testing.T) {
 	templatetest.CheckGuestNetwork(t, osName, osName+".pkr.hcl")
 }
 
+// TestBoxVagrantfileDeclaresItsCapabilities: the promises this box keeps,
+// on the one line bin/gate-vm.sh reads (docs/decisions/0050); without
+// updates, no security-updates.
+func TestBoxVagrantfileDeclaresItsCapabilities(t *testing.T) {
+	templatetest.CheckBoxCapabilities(t, osName, boxOverrides, []string{"ssh", "modern-ssh", "sudo", "security-updates"})
+	none := map[string]cty.Value{"updates": cty.StringVal("none")}
+	for k, v := range boxOverrides {
+		none[k] = v
+	}
+	templatetest.CheckBoxCapabilities(t, osName, none, []string{"ssh", "modern-ssh", "sudo"})
+}
+
 func TestBoxVagrantfileNamesItsRelease(t *testing.T) {
 	templatetest.CheckBoxRelease(t, osName, boxOverrides, "10.14")
 }

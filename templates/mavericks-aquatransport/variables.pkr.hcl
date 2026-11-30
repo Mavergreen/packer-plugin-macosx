@@ -37,6 +37,14 @@ variable "base_box" {
     condition     = try(length(regexall("virtio-blk-pci,drive=opencore,bootindex=0,bus=pcie\\.0,addr=0x10", file("${var.base_box}/Vagrantfile"))) > 0, false)
     error_message = "Base_box was built before this release's machine shape (OpenCore's disk on virtio-blk, docs/decisions/0035): rebuild the base box with templates/mavericks/ first, or the layer's box would keep the old one."
   }
+
+  # And it must name its capabilities on exactly one line, which the
+  # layer's box keeps with outbound-tls added (box-vagrantfile.sh,
+  # docs/decisions/0050).
+  validation {
+    condition     = try(length(regexall("(?m)^# guest-macosx-capabilities: ", file("${var.base_box}/Vagrantfile"))) == 1, false)
+    error_message = "Base_box was built before boxes named their capabilities (docs/decisions/0050): rebuild the base box with templates/mavericks/ first, so the layer's box can name its own."
+  }
 }
 
 variable "cpu" {

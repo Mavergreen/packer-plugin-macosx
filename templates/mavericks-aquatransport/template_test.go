@@ -41,7 +41,11 @@ var baseBoxFiles = []string{"box_0.img", "OVMF_CODE.fd", "OVMF_VARS.fd", "openco
 // Vagrantfile that names the template that rendered it (measured on a
 // base box built 2026-10-10); a Snow Leopard box's names
 // snowleopard.pkr.hcl instead, and holds the same five file names.
-const mavericksVagrantfile = "# RENDERED FROM THE BUILD'S OWN SETTINGS. mavericks.pkr.hcl renders this\n" + oneShapeRow
+const mavericksVagrantfile = "# RENDERED FROM THE BUILD'S OWN SETTINGS. mavericks.pkr.hcl renders this\n" + oneShapeRow + capabilitiesRow
+
+// capabilitiesRow is a base box's one capabilities line (docs/decisions/0050),
+// which the layer's box keeps with outbound-tls added.
+const capabilitiesRow = "# guest-macosx-capabilities: ssh modern-ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity\n"
 
 // oneShapeRow is the OpenCore row of a base box built with the one machine
 // shape (docs/decisions/0035). The layer's box keeps the base's
@@ -208,6 +212,7 @@ func TestValidateRejectsANonBox(t *testing.T) {
 		"a base box from before the one shape":             fakeBaseBox(t, "", "# RENDERED FROM THE BUILD'S OWN SETTINGS. mavericks.pkr.hcl renders this\n      -device usb-storage,bus=usb.0,drive=opencore\n"),
 		"a base box with OpenCore on virtio-blk, unpinned": fakeBaseBox(t, "", "# RENDERED FROM THE BUILD'S OWN SETTINGS. mavericks.pkr.hcl renders this\n      -device virtio-blk-pci,drive=opencore,bootindex=0\n"),
 		"a base box with OpenCore on AHCI":                 fakeBaseBox(t, "", "# RENDERED FROM THE BUILD'S OWN SETTINGS. mavericks.pkr.hcl renders this\n      -device ide-hd,bus=ide.2,drive=opencore,bootindex=0\n"),
+		"a base box that names no capabilities":            fakeBaseBox(t, "", "# RENDERED FROM THE BUILD'S OWN SETTINGS. mavericks.pkr.hcl renders this\n"+oneShapeRow),
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := run("validate", "-var", "base_box="+dir)
@@ -217,7 +222,11 @@ func TestValidateRejectsANonBox(t *testing.T) {
 			if !strings.Contains(out, "Base_box") {
 				t.Errorf("validate's error doesn't name the variable (Base_box):\n%s", out)
 			}
-			if strings.Contains(name, "base box") && !strings.Contains(out, "built before this release's machine shape") {
+			if strings.Contains(name, "capabilities") {
+				if !strings.Contains(out, "built before boxes named their capabilities") {
+					t.Errorf("validate's error doesn't say the base box predates capabilities:\n%s", out)
+				}
+			} else if strings.Contains(name, "base box") && !strings.Contains(out, "built before this release's machine shape") {
 				t.Errorf("validate's error doesn't say the base box predates the shape:\n%s", out)
 			}
 		})
@@ -283,8 +292,18 @@ func TestBaseBoxMarkerIsInTheBaseTemplatesVagrantfile(t *testing.T) {
 
 	// The patterns, as base_box's validation spells them: regexall("...", file(...)).
 	all := regexp.MustCompile(`regexall\("((?:[^"\\]|\\.)*)"`).FindAllStringSubmatch(read("templates/mavericks-aquatransport/variables.pkr.hcl"), -1)
-	if len(all) != 2 {
-		t.Fatalf("variables.pkr.hcl: %d regexall(\"...\") in base_box's validation, want 2 (the template's marker, the one shape's OpenCore row)", len(all))
+	if len(all) != 3 {
+		t.Fatalf("variables.pkr.hcl: %d regexall(\"...\") in base_box's validation, want 3 (the template's marker, the one shape's OpenCore row, the capabilities line)", len(all))
+	}
+	caps, err := strconv.Unquote(`"` + all[2][1] + `"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(regexp.MustCompile(caps).FindAllString(templatetest.RenderBoxVagrantfile(t, "mavericks", nil), -1)); n != 1 {
+		t.Errorf("base_box's capabilities pattern /%s/ matches the rendered Mavericks box Vagrantfile %d times, want 1", caps, n)
+	}
+	if !regexp.MustCompile(caps).MatchString(capabilitiesRow) {
+		t.Errorf("base_box's capabilities pattern /%s/ does not match the tests' row %q", caps, capabilitiesRow)
 	}
 	shape, err := strconv.Unquote(`"` + all[1][1] + `"`)
 	if err != nil {
@@ -311,9 +330,10 @@ func TestBaseBoxMarkerIsInTheBaseTemplatesVagrantfile(t *testing.T) {
 	if marker.MatchString(sl) {
 		t.Errorf("base_box's marker /%s/ is in templates/snowleopard/box.Vagrantfile.pkrtpl: Snow Leopard boxes would pass", pattern)
 	}
+	rendered := templatetest.RenderBoxVagrantfile(t, "mavericks", nil)
 	for _, line := range strings.SplitAfter(mavericksVagrantfile, "\n") {
-		if line != "" && !strings.Contains(mav, line) {
-			t.Errorf("the validation tests' Mavericks Vagrantfile line %q is not in box.Vagrantfile.pkrtpl", line)
+		if line != "" && !strings.Contains(rendered, line) {
+			t.Errorf("the validation tests' Mavericks Vagrantfile line %q is not in the box Vagrantfile box.Vagrantfile.pkrtpl renders", line)
 		}
 	}
 }
@@ -704,4 +724,80 @@ func TestTheBuildsMachineIsTheOneShape(t *testing.T) {
 // thinks before it is stopped, with no device added for it.
 func TestTheBuildOpensAQMPSocket(t *testing.T) {
 	templatetest.CheckQMPSocket(t, osName, "mavericks-aquatransport.pkr.hcl")
+}
+
+// TestTheLayersBoxAddsOutboundTLS: the layer's box keeps the base box's
+// Vagrantfile, with the base's one capabilities line replaced by the same
+// names plus outbound-tls, the capability Aqua Transport gives 10.9
+// (docs/decisions/0050). One line, so bin/gate-vm.sh's one-line rule holds.
+func TestTheLayersBoxAddsOutboundTLS(t *testing.T) {
+	root := templatetest.RepoRoot(t)
+	script := filepath.Join(root, "templates", osName, "box-vagrantfile.sh")
+	base := templatetest.RenderBoxVagrantfile(t, "mavericks", nil)
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "base"), filepath.Join(dir, "out")
+	if err := os.WriteFile(in, []byte(base), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := exec.Command("sh", script, in, out).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", script, err, b)
+	}
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := templatetest.BoxCapabilities(root, string(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := templatetest.BoxCapabilities(root, base)
+	if strings.Join(got, " ") != strings.Join(append(want, "outbound-tls"), " ") {
+		t.Errorf("the layer's box declares %q, want the base's %q plus outbound-tls", got, want)
+	}
+	if strings.Replace(string(b), " outbound-tls\n", "\n", 1) != base {
+		t.Error("the layer's box Vagrantfile differs from the base's by more than outbound-tls")
+	}
+
+	for name, text := range map[string]string{
+		"no capabilities line":   "# guest-macosx-release: 10.9\n",
+		"two capabilities lines": "# guest-macosx-capabilities: ssh\n# guest-macosx-capabilities: ssh\n",
+		"already outbound-tls":   "# guest-macosx-capabilities: ssh outbound-tls\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(in, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(out)
+			b, err := exec.Command("sh", script, in, out).CombinedOutput()
+			if err == nil {
+				t.Fatalf("%s accepted a base Vagrantfile with %s", script, name)
+			}
+			if !strings.Contains(string(b), "guest-macosx-capabilities") {
+				t.Errorf("its error does not name the line:\n%s", b)
+			}
+			if _, err := os.Stat(out); err == nil {
+				t.Error("it left an output Vagrantfile behind")
+			}
+		})
+	}
+}
+
+// TestTheBoxIsMadeFromTheRewrittenVagrantfile: a shell-local provisioner
+// runs box-vagrantfile.sh on the base box's Vagrantfile before anything
+// boots, and the vagrant post-processor's vagrantfile_template is its
+// output.
+func TestTheBoxIsMadeFromTheRewrittenVagrantfile(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(templatetest.RepoRoot(t), "templates", osName, osName+".pkr.hcl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const out = `"${local.output_directory}.Vagrantfile"`
+	for _, want := range []string{
+		`"sh '${path.root}/box-vagrantfile.sh' '${var.base_box}/Vagrantfile' '${local.output_directory}.Vagrantfile'"`,
+		`vagrantfile_template           = ` + out,
+	} {
+		if !strings.Contains(string(src), want) {
+			t.Errorf("%s.pkr.hcl does not contain %s", osName, want)
+		}
+	}
 }

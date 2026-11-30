@@ -109,6 +109,9 @@ data "macosx-download" "aquatransport" {
 }
 
 locals {
+  # Where the build writes its disk, and beside it the box's Vagrantfile
+  # (box-vagrantfile.sh, below).
+  output_directory = "output-mavericks-aquatransport"
   # The build's guest's host UUID: a fresh one per build (Packer
   # evaluates a local once), passed as QEMU's -uuid below, which OpenCore
   # makes the guest's system-id (SystemUUID OEM). The guest has it before
@@ -154,7 +157,7 @@ source "qemu" "mavericks-aquatransport" {
   skip_resize_disk = true
   format           = "qcow2"
 
-  output_directory = "output-mavericks-aquatransport"
+  output_directory = local.output_directory
   vm_name          = "mavericks-aquatransport.qcow2"
 
   accelerator  = var.accelerator
@@ -236,6 +239,17 @@ source "qemu" "mavericks-aquatransport" {
 build {
   sources = ["source.qemu.mavericks-aquatransport"]
 
+  # THE BOX'S CAPABILITIES. The box keeps the base box's Vagrantfile, whose
+  # one '# guest-macosx-capabilities: ' line gains outbound-tls, which Aqua
+  # Transport adds (docs/decisions/0050): box-vagrantfile.sh writes that
+  # copy beside the output directory, on the host, as the first
+  # provisioner, and the vagrant post-processor below makes the box from
+  # it. base_box's validation has already refused a base Vagrantfile
+  # without exactly one such line.
+  provisioner "shell-local" {
+    inline = ["sh '${path.root}/box-vagrantfile.sh' '${var.base_box}/Vagrantfile' '${local.output_directory}.Vagrantfile'"]
+  }
+
   # The verified DMG, from the host's Packer cache to the guest.
   provisioner "file" {
     source      = data.macosx-download.aquatransport.path
@@ -316,7 +330,7 @@ build {
       "${var.base_box}/OVMF_VARS.fd",
       "${var.base_box}/opencore.img",
     ]
-    vagrantfile_template           = "${var.base_box}/Vagrantfile"
+    vagrantfile_template           = "${local.output_directory}.Vagrantfile"
     vagrantfile_template_generated = true
   }
 

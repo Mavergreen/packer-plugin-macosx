@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Mavergreen/packer-plugin-macosx/internal/capability"
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
@@ -782,6 +783,40 @@ func CheckMachineIdentity(t *testing.T, osName string, overrides map[string]cty.
 			t.Errorf("the trigger said %q", said)
 		}
 	})
+}
+
+// capabilitiesLine is the line a box's Vagrantfile names the capabilities
+// it keeps on (lib/capabilities.tsv, docs/decisions/0050): a comment, so
+// Vagrant itself never reads it, beside the release line.
+var capabilitiesLine = regexp.MustCompile(`(?m)^# guest-macosx-capabilities: (.*)$`)
+
+// BoxCapabilities: the capabilities a box Vagrantfile's text names, on its
+// one capabilities line, each known to lib/capabilities.tsv and none twice.
+func BoxCapabilities(repoRoot, text string) ([]string, error) {
+	m := capabilitiesLine.FindAllStringSubmatch(text, -1)
+	if len(m) != 1 {
+		return nil, fmt.Errorf("the box Vagrantfile has %d '# guest-macosx-capabilities: ' lines, want 1", len(m))
+	}
+	caps, err := capability.Load(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	return capability.ParseLine(caps, m[0][1])
+}
+
+// CheckBoxCapabilities: the box's Vagrantfile, rendered with
+// variables.pkr.hcl's defaults plus overrides, names exactly want, in
+// lib/capabilities.tsv's order. bin/gate-vm.sh reads that line to hold the
+// box to each one (docs/decisions/0050).
+func CheckBoxCapabilities(t *testing.T, osName string, overrides map[string]cty.Value, want []string) {
+	t.Helper()
+	got, err := BoxCapabilities(RepoRoot(t), RenderBoxVagrantfile(t, osName, overrides))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("the box Vagrantfile declares %q, want %q", got, want)
+	}
 }
 
 // releaseLine is the line a box's Vagrantfile names its release on, for the
