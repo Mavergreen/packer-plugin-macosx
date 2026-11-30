@@ -1,9 +1,9 @@
 // Command packer-plugin-macosx is the Packer plugin for Mac OS X guests:
 // each release's data sources (mavericks-installesd, mavericks-firmware
 // and mavericks-media for 10.9; snowleopard-installer, snowleopard-firmware
-// and snowleopard-media for 10.6; mojave-installer for 10.14) and the
-// generic pinned download, which wrap this repository's
-// fetch/firmware/media/privops libraries.
+// and snowleopard-media for 10.6; mojave-installer and mojave-firmware
+// for 10.14) and the generic pinned download, which wrap this
+// repository's fetch/firmware/media/privops libraries.
 //
 // It lives under cmd/, not the repository root, because the root is
 // itself a Go package (macosx, in embed.go) carrying assets into the
@@ -37,6 +37,7 @@ func main() {
 	pps.RegisterDatasource("mavericks-firmware", new(firmware.Datasource))
 	pps.RegisterDatasource("mavericks-media", new(media.Datasource))
 	pps.RegisterDatasource("mojave-installer", new(mojaveinstaller.Datasource))
+	pps.RegisterDatasource("mojave-firmware", &firmware.Datasource{Release: fw.Mojave})
 	pps.RegisterDatasource("snowleopard-installer", new(snowleopardinstaller.Datasource))
 	pps.RegisterDatasource("snowleopard-firmware", &firmware.Datasource{Release: fw.SnowLeopard})
 	pps.RegisterDatasource("snowleopard-media", new(snowleopardmedia.Datasource))

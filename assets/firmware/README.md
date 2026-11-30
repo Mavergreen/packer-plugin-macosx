@@ -504,6 +504,34 @@ off, `bless` succeeds and the installer reboots into 10.6. The likely
 reason, not measured: the quirk takes the runtime mapping away from MMIO
 regions, OVMF's NVRAM flash among them.
 
+## `mojave/config.plist`: macOS 10.14
+
+`mojave-firmware` ships `mojave/config.plist`, which is this file with
+exactly these differences, held there by `internal/firmware`'s
+`TestMojaveConfigDiffersOnlyAsDocumented` (MEASURED 2026-11-29 on
+`minty`, KVM, `docs/decisions/0047`):
+
+- **`Misc > Security > ScanPolicy` = `66307` (`0x10303`)**: 10.9's
+  policy plus `OC_SCAN_ALLOW_FS_APFS`. 10.14 installs onto APFS, and
+  without the bit OpenCore lists no installed system.
+- **`UEFI > APFS > EnableJumpstart` = `true`**, with **`MinDate` and
+  `MinVersion` = `-1`**: OpenCore loads the APFS driver out of the
+  volume's own container, whatever its date and version. **Property of
+  OpenCore, not measured:** `0` means OpenCore's own floor, which its
+  Configuration.pdf puts after 10.14's driver; `-1` lifts it. Every
+  10.14 boot measured had `-1`.
+- **`Kernel > Add`: `Lilu.kext` and `VirtualSMC.kext` disabled.** 10.14
+  needs a real SMC device: with only VirtualSMC, boot stops at `kextd
+  stall[1], (240s): 'AppleACPICPU'`. QEMU's `-device isa-applesmc`
+  (the Mojave template passes it, with Apple's well-known OSK string,
+  `docs/decisions/0048`) is that device, and with it and neither kext,
+  `AppleSMC` matches and 10.14.6 boots. The kexts stay in the image,
+  so the image is built the same way for every release.
+- **The description** names the OS.
+
+`Kernel > Emulate > DummyPowerManagement` stays `true`, as 10.9's: every
+10.14 boot measured had it on; nothing measured it off.
+
 ---
 
 ## What is still unverified

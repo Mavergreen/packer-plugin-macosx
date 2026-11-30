@@ -28,7 +28,7 @@ func (r Row) line() string { return r.Key + "\t" + r.Value }
 // repoParts is the parts a data source builds that have repository-side
 // inputs to declare: installesd lists esd; firmware lists opencore, ovmf
 // and efi; media lists payload and media.
-var repoParts = []string{"esd", "opencore", "ovmf", "efi", "efi-snowleopard", "installer-mojave", "payload", "media", "media-snowleopard"}
+var repoParts = []string{"esd", "opencore", "ovmf", "efi", "efi-snowleopard", "efi-mojave", "installer-mojave", "payload", "media", "media-snowleopard"}
 
 // RepoRows is the part's repository-side inputs: the pins, patches and
 // embedded files it builds from (the payload's are the three files it
@@ -45,6 +45,8 @@ func RepoRows(reg *pins.Registry, part, compiler string) ([]Row, error) {
 			sourcePin(reg, "apple-installesd-10.9.5"),
 			sourceURLPin(reg, "apple-installesd-10.9.5"),
 		}, nil
+	case "efi-mojave":
+		return efiRows(reg, "assets/firmware/mojave/config.plist")
 	case "installer-mojave":
 		var rows []Row
 		for _, n := range fetch.MojaveInstallerNames() {
