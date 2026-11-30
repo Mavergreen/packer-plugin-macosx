@@ -1847,9 +1847,10 @@ func TestFirstbootShWritesTheShutdownHelperBeforeItsMarker(t *testing.T) {
 	if call > done {
 		t.Fatalf("write_shutdown_helper at line %d; want before the marker (line %d)", call+1, done+1)
 	}
-	// 10.9's alone: 10.6 has neither cause (MEASURED 2026-10-14, docs/decisions/0019).
-	if lines := strings.Split(string(b), "\n"); call < 1 || strings.TrimSpace(lines[call-1]) != `if [ -z "$GUEST_MACOSX_FB_RELEASE" ]; then` {
-		t.Errorf("write_shutdown_helper is not 10.9's alone; the line before it is %q", strings.TrimSpace(lines[call-1]))
+	// 10.9's and 10.14's: 10.6 has neither cause (MEASURED 2026-10-14,
+	// docs/decisions/0019); 10.14 restarts into its update through it.
+	if lines := strings.Split(string(b), "\n"); call < 1 || strings.TrimSpace(lines[call-1]) != `if [ -z "$GUEST_MACOSX_FB_RELEASE" ] || [ "$GUEST_MACOSX_FB_RELEASE" = mojave ]; then` {
+		t.Errorf("write_shutdown_helper is not 10.9's and 10.14's alone; the line before it is %q", strings.TrimSpace(lines[call-1]))
 	}
 	for _, want := range []string{
 		"mkdir -p /usr/local/sbin",
@@ -1887,8 +1888,8 @@ func TestTheShutdownHelperStopsUserEventAgentThenManagedClientThenShutsDown(t *t
 		`/usr/bin/python - <<'GUEST_MACOSX_PY_EOF'`,
 		`SYSTEM = '/System/Library/LaunchDaemons/com.apple.UserEventAgent-System.plist'`,
 		`jobs, checked, bad, why = starting()`,
-		`subprocess.call(['/bin/launchctl', 'unload', SYSTEM])`,
-		`while running('UserEventAgent (System)'):`,
+		`subprocess.Popen(['/bin/launchctl', 'unload', SYSTEM], stderr=subprocess.PIPE)`,
+		`while not kept and running('UserEventAgent (System)'):`,
 		`now = [a for a in agents() if dirty(a[0])]`,
 		`if cmd.strip() == MC + ' -s':`,
 		`subprocess.call(['/bin/kill'] + mc)`,
@@ -2094,5 +2095,82 @@ func TestAMojaveConfMatchesThePostinstallGolden(t *testing.T) {
 	}
 	if want := postinstallGolden(t, "postinstall-mojave.golden", got); !bytes.Equal(got, want) {
 		t.Fatalf("postinstall differs from its golden:\n--- got ---\n%s\n--- golden ---\n%s", got, want)
+	}
+}
+
+// runMojavePostinstall builds a 10.14 payload, runs its postinstall
+// against a fake target holding 10.9's telemetry plugin and systemstats
+// jobs, with a launchctl stub first on PATH, and returns the target and
+// what the stub was asked. live runs it as on the booted system.
+func runMojavePostinstall(t *testing.T, live bool) (target, calls, log string) {
+	t.Helper()
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "id_rsa.pub")
+	os.WriteFile(keyPath, rsaPubKey(t), 0o644)
+	c := DefaultConfig()
+	c.Release = "mojave"
+	c.SSHKey = keyPath
+	out := filepath.Join(dir, "guest-macosx-firstboot.pkg")
+	if _, err := Build(context.Background(), proc.Exec{}, c, out, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	pkg, _ := os.ReadFile(out)
+	postPath := filepath.Join(dir, "postinstall")
+	os.WriteFile(postPath, extractPostinstall(t, pkg), 0o755)
+	target = filepath.Join(dir, "target")
+	for _, d := range []string{"System/Library/UserEventPlugins/com.apple.telemetry.plugin", "System/Library/LaunchDaemons"} {
+		os.MkdirAll(filepath.Join(target, d), 0o755)
+	}
+	os.WriteFile(filepath.Join(target, "System/Library/LaunchDaemons/com.apple.systemstatsd.plist"), []byte("<plist/>"), 0o644)
+	stub := filepath.Join(dir, "stub")
+	os.MkdirAll(stub, 0o755)
+	callf := filepath.Join(dir, "calls")
+	b, err := os.ReadFile(filepath.Join("testdata", "launchctl-stub.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(stub, "launchctl"), b, 0o755)
+	cmd := exec.Command("sh", postPath, out, "/dest", target, "/")
+	cmd.Env = append(os.Environ(), "PATH="+stub+":"+os.Getenv("PATH"), "STUB_CALLS="+callf)
+	if live {
+		// The target stands in for the running system's root.
+		cmd.Env = append(cmd.Env, "GUEST_MACOSX_ROOT="+target)
+	}
+	combined, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("postinstall: %v: %s", err, combined)
+	}
+	cb, _ := os.ReadFile(callf)
+	return target, string(cb), string(combined)
+}
+
+// TestAMojavePostinstallLeaves109sWorkaroundsAlone: the telemetry plugin
+// and the systemstats jobs are set aside for 10.9's defects
+// (docs/decisions/0020, 0022); 10.14 is not known to have them, and its
+// /System is SIP's.
+func TestAMojavePostinstallLeaves109sWorkaroundsAlone(t *testing.T) {
+	target, _, log := runMojavePostinstall(t, false)
+	for _, p := range []string{"System/Library/UserEventPlugins/com.apple.telemetry.plugin", "System/Library/LaunchDaemons/com.apple.systemstatsd.plist"} {
+		if _, err := os.Stat(filepath.Join(target, p)); err != nil {
+			t.Errorf("10.14's postinstall moved %s: %v", p, err)
+		}
+	}
+	if !strings.Contains(log, "telemetry plugin: left in place on 10.14") {
+		t.Errorf("the log does not say why the plugin stayed:\n%s", log)
+	}
+}
+
+// TestAPostinstallOnTheRunningSystemLoadsTheDaemon: 10.14 runs the
+// postinstall on its booted system, after launchd has read
+// /Library/LaunchDaemons, so the postinstall loads the first-boot job
+// itself; on an install target (10.9's, 10.6's) it never does.
+func TestAPostinstallOnTheRunningSystemLoadsTheDaemon(t *testing.T) {
+	_, calls, _ := runMojavePostinstall(t, false)
+	if calls != "" {
+		t.Fatalf("launchctl asked %q for a target that is not the running system", calls)
+	}
+	_, calls, log := runMojavePostinstall(t, true)
+	if !strings.HasPrefix(calls, "launchctl load -w ") || !strings.HasSuffix(strings.TrimSpace(calls), "/Library/LaunchDaemons/guest-macosx.firstboot.plist") {
+		t.Fatalf("launchctl asked %q; want the first-boot job loaded\n%s", calls, log)
 	}
 }

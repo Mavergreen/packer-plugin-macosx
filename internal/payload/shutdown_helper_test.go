@@ -343,6 +343,10 @@ if os.environ.get('FAKE_UNLOAD_BREAKS_PS'):
     open(os.environ['FAKE_JOBS'] + '.broken', 'w').close()
 if os.environ.get('FAKE_UNLOAD_FIXES_PS'):
     os.remove(os.environ['FAKE_JOBS'] + '.broken')
+if os.environ.get('FAKE_UNLOAD') == 'sip':
+    # 10.14's, MEASURED 2026-11-30: refused, on stderr, and exit 0.
+    sys.stderr.write(sys.argv[-1] + ': Operation not permitted while System Integrity Protection is engaged\n')
+    sys.exit(0)
 if os.environ.get('FAKE_UNLOAD', 'ok') == 'ok':
     lines = open(os.environ['FAKE_PS']).read().splitlines(True)
     open(os.environ['FAKE_PS'], 'w').write(''.join(l for l in lines if '(System)' not in l))
@@ -1153,6 +1157,27 @@ func TestTheShutdownHelperGivesUpOnAnAgentThatWillNotGo(t *testing.T) {
 	wantOneLog(t, h, `^launchctl unload .* exited 1$`)
 	wantOneLog(t, h, `^UserEventAgent \(System\) still running 1s after its unload; shutting down anyway$`)
 	wantGaveUpAt(t, h, 1, 0.05, logged+"could not tell which jobs", logged+"UserEventAgent (System) still running")
+}
+
+// An unload System Integrity Protection refuses, as 10.14's does (MEASURED
+// 2026-11-30: "Operation not permitted while System Integrity Protection is
+// engaged", exit 0): the agent will not go, so the helper does not wait for
+// it, says why, and goes on. Waiting cost every 10.14 shutdown 30 s.
+func TestTheShutdownHelperDoesNotWaitOnAnUnloadSIPRefused(t *testing.T) {
+	r := newHelperRig(t, true)
+	r.agents("   11 " + systemAgent)
+	start := time.Now()
+	h := r.run([]string{"FAKE_UNLOAD=sip", "GUEST_MACOSX_SHUTDOWN_TEST_LIMIT=5"}, "-r")
+	if d := time.Since(start); d > 4*time.Second {
+		t.Errorf("the helper took %v: it waited on an agent SIP keeps", d)
+	}
+	wantOrder(t, h, unloadSystem, "shutdown -r now")
+	wantOneLog(t, h, `^UserEventAgent \(System\): System Integrity Protection refused its unload; left running, not waited for$`)
+	for _, l := range h.logged() {
+		if strings.Contains(l, "still running") {
+			t.Errorf("logged %q: it waited on an agent SIP keeps", l)
+		}
+	}
 }
 
 func TestTheShutdownHelperWaitsOutADirtyLoginWindowAgent(t *testing.T) {

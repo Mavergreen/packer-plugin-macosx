@@ -137,6 +137,17 @@ GUEST_MACOSX_FB_RELEASE=
 
 [ -r "$CONF_DIR/firstboot.conf" ] && . "$CONF_DIR/firstboot.conf"
 
+# release_paths: 10.14 keeps its kernel and prelinked kernel where 10.10
+# moved them, which kernelcache_current reads before a restart into an
+# update; 10.9's and 10.6's are the defaults above.
+release_paths() {
+    if [ "$GUEST_MACOSX_FB_RELEASE" = mojave ]; then
+        KERNEL_FILE=/System/Library/Kernels/kernel
+        KERNELCACHE=/System/Library/PrelinkedKernels/prelinkedkernel
+    fi
+}
+release_paths
+
 say() {
     echo "guest-macosx-firstboot: $*"
     echo "$(date -u '+%Y-%m-%dT%H:%M:%SZ') guest-macosx-firstboot: $*" >> "$LOG" 2>/dev/null
@@ -1128,6 +1139,44 @@ if [ ! -d "/Users/$GUEST_MACOSX_FB_USER" ]; then
 fi
 chown -R "$GUEST_MACOSX_FB_UID:$GUEST_MACOSX_FB_GID" "/Users/$GUEST_MACOSX_FB_USER" 2>/dev/null
 
+# --- 10.14's per-user Setup Assistant ---------------------------------------
+#
+# .AppleSetupDone (the postinstall's) skips the system's Setup Assistant.
+# 10.14 also runs a per-user one at an account's first GUI login -- iCloud,
+# Siri, Data & Privacy, Appearance, True Tone -- unless the account's
+# com.apple.SetupAssistant says it has seen them, for this OS and build
+# (the spec's first boot; docs/decisions/0049). Preferences, not
+# credentials: no password or login is set here.
+seed_setup_assistant() {
+    _sa=$1/Library/Preferences/com.apple.SetupAssistant
+    _sa_build=$(sw_vers -buildVersion 2>/dev/null)
+    _sa_n=0
+    _sa_failed=
+    for _sa_k in DidSeeCloudSetup DidSeeSiriSetup DidSeePrivacy DidSeeAppearanceSetup DidSeeTrueTonePrivacy; do
+        if "$DEFAULTS" write "$_sa" "$_sa_k" -bool true >/dev/null 2>&1; then
+            _sa_n=$((_sa_n + 1))
+        else
+            _sa_failed="$_sa_failed $_sa_k"
+        fi
+    done
+    for _sa_kv in "LastSeenCloudProductVersion 10.14" "LastSeenBuddyBuildVersion $_sa_build"; do
+        # shellcheck disable=SC2086  # a key and its value, split on purpose
+        if "$DEFAULTS" write "$_sa" ${_sa_kv%% *} -string "${_sa_kv#* }" >/dev/null 2>&1; then
+            _sa_n=$((_sa_n + 1))
+        else
+            _sa_failed="$_sa_failed ${_sa_kv%% *}"
+        fi
+    done
+    chown "$GUEST_MACOSX_FB_UID:$GUEST_MACOSX_FB_GID" "$_sa.plist" 2>/dev/null
+    if [ -n "$_sa_failed" ]; then
+        say "setup assistant: COULD NOT write$_sa_failed to $_sa; a GUI login meets those panes"
+    fi
+    say "setup assistant: $_sa_n keys written to $_sa"
+}
+if [ "$GUEST_MACOSX_FB_RELEASE" = mojave ]; then
+    seed_setup_assistant "/Users/$GUEST_MACOSX_FB_USER"
+fi
+
 # --- the SSH key -----------------------------------------------------------
 #
 # The key is a build-time parameter (mavericks-media's authorized_key,
@@ -1366,7 +1415,13 @@ install_updates() {
                 # off, and the first boot then ends in a restart into it, as
                 # one that asks for a restart does (restart_into_updates,
                 # docs/decisions/0036).
-                if hold_kextd_for "$CONF_DIR/updates/$_u"; then
+                # 10.14's Security Update 2021-005 installs a kernel too, and
+                # went in with kextd running, then a restart, to 18G9323
+                # (MEASURED 2026-11-29, docs/decisions/0049): the hold is for
+                # 10.9's kextd, and 10.14 asks for its restart itself.
+                if [ "$GUEST_MACOSX_FB_RELEASE" = mojave ]; then
+                    say "kextd: left running for $_u on 10.14, as measured; the update's restart follows"
+                elif hold_kextd_for "$CONF_DIR/updates/$_u"; then
                     GUEST_MACOSX_FB_RESTART_WHY=${GUEST_MACOSX_FB_RESTART_WHY:-"$_u installed a kernel, and kextd stays off until that kernel runs"}
                 fi
                 # 3600s: 2016-004 is 354 MB of package over 6891 files, and it
@@ -1393,7 +1448,11 @@ install_updates() {
         # only trace of it that costs anything.
         rm -rf "$CONF_DIR/updates"
     else
-        say "updates: none requested; this image is stock 10.9.5 (13F34)"
+        if [ "$GUEST_MACOSX_FB_RELEASE" = mojave ]; then
+            say "updates: none requested; this image is stock 10.14.6 (18G103)"
+        else
+            say "updates: none requested; this image is stock 10.9.5 (13F34)"
+        fi
     fi
 }
 
@@ -1760,6 +1819,12 @@ fi
 remote_login_on() {
     if [ "$GUEST_MACOSX_FB_RESTART" = 1 ]; then
         say "remote login: on from the boot after the last update (finish_snow_leopard)"
+    elif [ -n "$GUEST_MACOSX_FB_RESTART_WHY" ] && [ "$GUEST_MACOSX_FB_RELEASE" = mojave ]; then
+        # 10.10's launchd keeps no 10.9 overrides file: it records an
+        # enabled job itself, for the next boot, without starting it.
+        run_with_timeout 60 launchctl enable system/com.openssh.sshd
+        say "remote login: on from the next boot, after the restart into the updates" \
+            "($GUEST_MACOSX_FB_RESTART_WHY)"
     elif [ -n "$GUEST_MACOSX_FB_RESTART_WHY" ]; then
         run_with_timeout 60 defaults write "$SSHD_OVERRIDES" \
             com.openssh.sshd -dict Disabled -bool false
@@ -2345,19 +2410,32 @@ blind = why
 start = clock()
 was = running('UserEventAgent (System)')
 pending = [a for a in was if dirty(a[0])]
-rc = subprocess.call(['/bin/launchctl', 'unload', SYSTEM])
+unload = subprocess.Popen(['/bin/launchctl', 'unload', SYSTEM], stderr=subprocess.PIPE)
+# Bytes throughout: 10.9's and 10.14's python is 2.7, and launchctl's
+# stderr passes through to ours as it came.
+err = unload.communicate()[1] or b''
+getattr(sys.stderr, 'buffer', sys.stderr).write(err)
+rc = unload.returncode
 if rc != 0:
     say('launchctl unload %s exited %d' % (SYSTEM, rc))
+# 10.14's System Integrity Protection refuses the unload, on stderr, with
+# exit 0 (MEASURED 2026-11-30): the agent stays, and waiting for it only
+# cost every shutdown the bound. 10.9 has no SIP, so this never fires there.
+kept = b'System Integrity Protection' in err
+if kept:
+    say('UserEventAgent (System): System Integrity Protection refused its unload; left running, not waited for')
 # Each wait checks its condition before it looks at the clock, so even a
 # bound too small for one pass says what it found. Each is also bounded by
 # its number of looks, should the clock not move.
 polls = 0
-while running('UserEventAgent (System)'):
+while not kept and running('UserEventAgent (System)'):
     if polls >= int(LIMIT / 0.05) or clock() - start >= LIMIT:
         break
     polls += 1
     time.sleep(0.05)
-if running('UserEventAgent (System)'):
+if kept:
+    pass
+elif running('UserEventAgent (System)'):
     say('UserEventAgent (System) still running %gs after its unload; shutting down anyway' % LIMIT)
 elif not was:
     say('UserEventAgent (System) was not running')
@@ -2423,10 +2501,14 @@ GUEST_MACOSX_SHUTDOWN_EOF
     chmod 755 /usr/local/sbin/guest-macosx-shutdown 2>/dev/null
 }
 
-# 10.9's alone. 10.6 has neither cause: no cfprefsd and no XPC activity
-# scheduler, and its shutdowns 70 s after boot, ManagedClient running, took
-# 0.4 s (MEASURED 2026-10-14). Its shutdowns stay a bare `shutdown`.
-if [ -z "$GUEST_MACOSX_FB_RELEASE" ]; then
+# 10.9's, and 10.14's, which has cfprefsd and the XPC activity scheduler
+# too (REASONED; the helper waits only on what it finds pending, so it is
+# inert where nothing is) and restarts into its update through it
+# (restart_into_updates). 10.6 has neither cause: no cfprefsd and no XPC
+# activity scheduler, and its shutdowns 70 s after boot, ManagedClient
+# running, took 0.4 s (MEASURED 2026-10-14). Its shutdowns stay a bare
+# `shutdown`.
+if [ -z "$GUEST_MACOSX_FB_RELEASE" ] || [ "$GUEST_MACOSX_FB_RELEASE" = mojave ]; then
     write_shutdown_helper
     say "shutdown helper: $(ls -l /usr/local/sbin/guest-macosx-shutdown 2>&1)"
 fi

@@ -113,7 +113,7 @@ type DatasourceOutput struct {
 // The goldens part is the digest of that code's goldens (recipe_test.go's
 // recipeGoldens), and TestRecipePinsTheGoldens fails when they change and
 // this does not.
-const recipe = "7 goldens:fb9a201b449a6221"
+const recipe = "7 goldens:056bd6f87c0ea011"
 
 // Datasource is mavericks-media.
 type Datasource struct {

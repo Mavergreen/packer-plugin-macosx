@@ -224,7 +224,11 @@ chown 0:0 "$DAEMON" 2>/dev/null
 # this log, since firstboot.sh's second move would hide a failure here.
 TELEMETRY="$TARGET/System/Library/UserEventPlugins/com.apple.telemetry.plugin"
 TELEMETRY_ASIDE="$TARGET/System/Library/UserEventPlugins-disabled"
-if [ -d "$TELEMETRY" ]; then
+if [ "${GUEST_MACOSX_FB_RELEASE:-}" = mojave ]; then
+    # 10.9's crash; 10.14 is not known to have it (docs/decisions/0047),
+    # and its /System is SIP's.
+    say "telemetry plugin: left in place on 10.14, which is not known to crash on it"
+elif [ -d "$TELEMETRY" ]; then
     if mkdir -p "$TELEMETRY_ASIDE" && rm -rf "$TELEMETRY_ASIDE/com.apple.telemetry.plugin" &&
         mv "$TELEMETRY" "$TELEMETRY_ASIDE/"; then
         say "telemetry plugin set aside: $TELEMETRY_ASIDE/com.apple.telemetry.plugin"
@@ -264,7 +268,9 @@ SYSTEMSTATS_PRESENT=
 for job in com.apple.systemstatsd com.apple.systemstats.daily com.apple.systemstats.analysis; do
     [ -f "$DAEMONS/$job.plist" ] && SYSTEMSTATS_PRESENT="$SYSTEMSTATS_PRESENT $job"
 done
-if [ -z "$SYSTEMSTATS_PRESENT" ]; then
+if [ "${GUEST_MACOSX_FB_RELEASE:-}" = mojave ]; then
+    say "systemstats jobs: left in place on 10.14, with the telemetry plugin"
+elif [ -z "$SYSTEMSTATS_PRESENT" ]; then
     # Logs which, as the plugin's block does: none here (a re-run, a medium
     # without them) must not read like a postinstall that died before this
     # block. A volume that says it is 10.6 logs nothing.
@@ -293,6 +299,21 @@ fi
 mkdir -p "$TARGET/private/var/db"
 touch "$TARGET/private/var/db/.AppleSetupDone"
 touch "$TARGET/private/var/db/.AppleDiagnosticsSetupDone"
+
+# 10.14 runs this at its installed system's first boot, on that running
+# system: the target is its root. launchd read /Library/LaunchDaemons
+# before installd ran this, so the job written above would wait for the
+# next boot, and nothing restarts the guest before then (REASONED,
+# docs/decisions/0049). So it is loaded here. On an install target, 10.9's
+# and 10.6's, launchd reads it at the installed system's first boot, and
+# this does nothing. GUEST_MACOSX_ROOT stands in for / in a test.
+if [ "$TARGET" = "${GUEST_MACOSX_ROOT:-/}" ]; then
+    if launchctl load -w "$DAEMON"; then
+        say "LaunchDaemon loaded: the target is the running system"
+    else
+        say "LaunchDaemon: COULD NOT load it on the running system; it runs at the next boot"
+    fi
+fi
 
 say "installed: $(names_in "$CONF_DIR")"
 say "LaunchDaemon: $(ls -l "$DAEMON" 2>&1)"
