@@ -259,11 +259,11 @@ boots: `bin/gate.sh --needs prompt-shutdown,outbound-tls`.
 it, boots the box, and checks inside the guest that it runs the checkout's
 boot stack (OpenCore, Lilu, VirtualSMC), that it is healthy, and that it
 comes back from restarts; then it shuts the box down. It does that for
-Mavericks and then for Snow Leopard, because the firmware and boot stack
-are both releases', so it needs your Snow Leopard disc image. It needs
+Mavericks, then Snow Leopard, then Mojave, because the firmware and boot
+stack are every release's, so it needs your Snow Leopard disc image. It needs
 60 GiB free and an accelerator, and only KVM is tested (`--accel hvf` and
 `--accel nvmm` are accepted, and say they are untested). It takes a
-while: on a 12-CPU host the default run (both releases, 10 restarts each,
+while: on a 12-CPU host a run of 10.9 and 10.6 (10 restarts each,
 a fresh Apple download each) took 90 minutes (5,425 s: Mavericks 3,304 s,
 Snow Leopard 2,121 s; MEASURED 2026-11-01, N 1), and a Mavericks-only run 45 to 54 minutes (2,675 to 3,265
 s, N 5; its base build 1,852 to 2,431 s, the Aqua Transport layer 336 to 348
@@ -284,17 +284,20 @@ gate one release on purpose:
 ```sh
 bin/gate.sh --release 10.9                                       # Mavericks: the base and Aqua Transport
 bin/gate.sh --release 10.6 --installer /path/to/your/dvd-image   # Snow Leopard 10.6.8
+bin/gate.sh --release 10.14                                      # Mojave 10.14.6, from Apple
 ```
 
 The verdict is the first line of `evidence/summary.md` under the work
 directory (`${MAVERICKS_BUILD_ROOT:-${TMPDIR:-/tmp}/mm-build}/gate` by
-default). It passes only when both releases pass, and each release's own
-evidence and verdict are in `evidence/10.9/` and `evidence/10.6/`. A Snow
-Leopard run has no Aqua Transport layer to build, so it marks that step not
-applicable, saying why (`docs/decisions/0014`), and runs every other check
-as Mavericks does. Its box does not name `outbound-tls`, so its failing
-`reach` is a known issue: the verdict names it, and `summary.md` lists it
-with the box's capabilities. The
+default). It passes only when every release passes, and each release's own
+evidence and verdict are in `evidence/10.9/`, `evidence/10.6/` and
+`evidence/10.14/`. A Snow Leopard or Mojave run has no Aqua Transport
+layer to build, so it marks that step not applicable, saying why
+(`docs/decisions/0014`), and runs every other check as Mavericks does.
+What its box does not name is a known issue when it fails, never a
+failure: `reach` on both (no `outbound-tls`), and on Mojave its crash and
+shutdown-stall reports and `host-uuid` too. The verdict names each known
+issue, and `summary.md` lists them with the box's capabilities. The
 evidence never holds an image, a box or your disc, and the gate reads the
 disc where it is. A build that fails after QEMU started also leaves, in the
 release's evidence directory under `build-base/` or `build-layer/`, what shows

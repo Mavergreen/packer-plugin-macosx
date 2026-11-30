@@ -15,7 +15,8 @@
 #   exit: 0 pass, 1 a check ran and failed, 2 usage, 3 could not run (environment)
 #   env:  GATE_ACCEL kvm|hvf|nvmm (kvm), GATE_SSH_PORT (2223), GATE_SSH_TIMEOUT (600),
 #         GATE_RESTART_TIMEOUT (600), GATE_SHUTDOWN_TIMEOUT (180), GATE_CMD_TIMEOUT (300),
-#         GATE_CPU, GATE_MEM (4096), GATE_SMP (the box's own, its Vagrantfile's qe.smp),
+#         GATE_CPU, GATE_MEM (MiB), GATE_SMP (each the box's own by default: its Vagrantfile's
+#         CPU line, qe.memory and qe.smp),
 #         GATE_NEEDS (capabilities the box must declare, commas or spaces between); seams:
 #         GATE_KVM (/dev/kvm), GATE_POLL_INTERVAL (5 seconds between polls), GATE_KILL_WAIT (10 s
 #         total cleanup polling)
@@ -36,8 +37,9 @@
 # THE CPU COUNT is the box's own word too, on either release: its Vagrantfile's `qe.smp` line, which
 # its template renders from the build's settings (10.6's: docs/decisions/0014 item 8).
 #
-# The QEMU argv is what the box boots with: templates/mavericks/box.Vagrantfile.pkrtpl (q35,
-# vmport=off; Penryn CPU from variables.pkr.hcl; e1000-82545em; ide-hd target; the pflash pair;
+# The QEMU argv is what the box boots with: templates/*/box.Vagrantfile.pkrtpl (q35,
+# vmport=off; the box's own CPU line, memory and CPU count, read from its Vagrantfile, with its
+# isa-applesmc where it has one, 10.14's: docs/decisions/0048; e1000-82545em; ide-hd target; the pflash pair;
 # OpenCore's disk on virtio-blk with bootindex=0; EHCI alone at 0x1d.0, with usb-kbd and usb-tablet; VGA:
 # docs/decisions/0035) and mavericks-vm's scripts/boot.sh, which agree. The accelerator is `-accel`, where the Vagrantfile puts
 # `accel=` in -machine: the same setting.
@@ -62,8 +64,9 @@ ssh_timeout=${GATE_SSH_TIMEOUT:-600}
 restart_timeout=${GATE_RESTART_TIMEOUT:-600}
 shutdown_timeout=${GATE_SHUTDOWN_TIMEOUT:-180}
 cmd_timeout=${GATE_CMD_TIMEOUT:-300}
-cpu=${GATE_CPU:-Penryn,vendor=GenuineIntel,+ssse3,+sse4.1,+sse4.2}
-mem=${GATE_MEM:-4096}
+cpu=${GATE_CPU:-}
+mem=${GATE_MEM:-}
+smc=               # the box's isa-applesmc device, if it has one (10.14): box_smc
 smp=${GATE_SMP:-}
 kvm=${GATE_KVM:-/dev/kvm}
 every=${GATE_POLL_INTERVAL:-5}
@@ -206,6 +209,61 @@ box_smp() {
     printf '%s\n' "$lines"
 }
 
+# box_cpu <box>: the -cpu line its Vagrantfile boots with no instruction-set level asked for: the
+# one `when "" then "<line>"` (10.9, 10.14), else the one `qe.cpu = "<line>"` (10.6); on stdout,
+# or a warning naming what is wrong, and status 1.
+box_cpu() {
+    local vf=$1/Vagrantfile lines n
+    n=$(grep -c '^ *when "" then "' "$vf" || true)
+    lines=$(sed -n 's/^ *when "" then "\(.*\)"$/\1/p' "$vf")
+    if [ "$n" -eq 0 ]; then
+        n=$(grep -c '^ *qe\.cpu = "' "$vf" || true)
+        lines=$(sed -n 's/^ *qe\.cpu = "\(.*\)"$/\1/p' "$vf")
+    fi
+    case $n in
+        0) warn "$vf gives no CPU line (no 'when \"\" then \"<line>\"' or 'qe.cpu = \"<line>\"'): a box built before the gate read it; rebuild it"; return 1 ;;
+        1) ;;
+        *) warn "$vf gives more than one CPU line: $(printf '%s' "$lines" | tr '\n' ' ')"; return 1 ;;
+    esac
+    case $lines in
+        ''|*[!A-Za-z0-9,.=_+-]*) warn "$vf gives a CPU line of '$lines'"; return 1 ;;
+    esac
+    printf '%s\n' "$lines"
+}
+
+# box_mem <box>: the memory its Vagrantfile boots, its one `qe.memory = "<n>G|<n>M"` line, in MiB
+# on stdout; or a warning naming what is wrong, and status 1.
+box_mem() {
+    local vf=$1/Vagrantfile lines n
+    n=$(grep -c '^ *qe\.memory = ' "$vf" || true)
+    lines=$(sed -n 's/^ *qe\.memory = "\(.*\)"$/\1/p' "$vf")
+    case $n in
+        0) warn "$vf gives no memory (no 'qe.memory = \"<n>G|<n>M\"' line): a box built before the gate read it; rebuild it"; return 1 ;;
+        1) ;;
+        *) warn "$vf gives more than one memory: $(printf '%s' "$lines" | tr '\n' ' ')"; return 1 ;;
+    esac
+    case $lines in
+        [1-9]*G) n=${lines%G}; case $n in *[!0-9]*) ;; *) printf '%s\n' $((n * 1024)); return 0 ;; esac ;;
+        [1-9]*M) n=${lines%M}; case $n in *[!0-9]*) ;; *) printf '%s\n' "$n"; return 0 ;; esac ;;
+    esac
+    warn "$vf gives a memory of '$lines'; want <n>G or <n>M"
+    return 1
+}
+
+# box_smc <box>: the isa-applesmc device its Vagrantfile adds (10.14's SMC: docs/decisions/0048),
+# on stdout, or nothing when it adds none; more than one is a warning and status 1.
+box_smc() {
+    local vf=$1/Vagrantfile lines n
+    n=$(grep -c '^ *-device isa-applesmc,' "$vf" || true)
+    lines=$(sed -n 's/^ *-device \(isa-applesmc,[^ ]*\)$/\1/p' "$vf")
+    case $n in
+        0) return 0 ;;
+        1) [ -n "$lines" ] || { warn "$vf has an isa-applesmc line the gate cannot read"; return 1; } ;;
+        *) warn "$vf adds more than one isa-applesmc"; return 1 ;;
+    esac
+    printf '%s\n' "$lines"
+}
+
 # state_release <state>: the release its boot recorded; a usage error without one, since nothing
 # about that guest is known.
 state_release() {
@@ -315,8 +373,12 @@ cmd_boot() {
     done
     # a verdict on the box, not a host that could not run it
     [ -z "$missing" ] || { warn "the box ($box) lacks what this run needs: $missing"; exit 1; }
-    # The box's own CPU count, unless GATE_SMP says otherwise.
+    # The box's own CPU count, CPU line and memory, unless GATE_SMP, GATE_CPU or GATE_MEM say
+    # otherwise; and its SMC, if it has one: the machine its Vagrantfile boots.
     [ -n "$smp" ] || smp=$(box_smp "$box") || exit 3
+    [ -n "$cpu" ] || cpu=$(box_cpu "$box") || exit 3
+    [ -n "$mem" ] || mem=$(box_mem "$box") || exit 3
+    smc=$(box_smc "$box") || exit 3
     case $accel in
         kvm) [ -w "$kvm" ] || { warn "$kvm is not writable: this host cannot run KVM"; exit 3; } ;;
         hvf|nvmm) ;;
@@ -326,6 +388,7 @@ cmd_boot() {
     printf '%s\n' "$RELEASE" > "$state/release" || { warn "cannot write $state/release"; exit 3; }
     printf '%s\n' "$CAPABILITIES" > "$state/capabilities" || { warn "cannot write $state/capabilities"; exit 3; }
     log "the box is Mac OS X $RELEASE ($box/Vagrantfile): $smp CPU(s)"
+    log "its machine: -cpu $cpu, ${mem} MiB${smc:+, -device $smc}"
     log "it keeps: $CAPABILITIES"
     rm -f "$state/qemu.pid"
     qmp_cleanup "$state"
@@ -353,7 +416,7 @@ cmd_boot() {
         -device virtio-blk-pci,drive=opencore,bootindex=0,bus=pcie.0,addr=0x10 \
         -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" -device "e1000-82545em,netdev=net0,mac=$mac" \
         -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d.0 -device usb-kbd,bus=ehci.0 -device usb-tablet,bus=ehci.0 \
-        -device VGA,vgamem_mb=64 \
+        -device VGA,vgamem_mb=64 ${smc:+-device "$smc"} \
         -display none -serial "file:$state/serial.log" \
         -qmp "unix:$qdir/qmp.sock,server=on,wait=off" \
         -daemonize -pidfile "$state/qemu.pid" \

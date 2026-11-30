@@ -6,10 +6,12 @@
 #
 #   versions <opencore> <lilu> <virtualsmc> [<aquatransport>]
 #                                       (no Aqua Transport pin: 10.6, which has no layer yet)
-#   health <allowlist-file> <os> <build> <kind>...
+#   health <allowlist-file> <os> <build> [sip:<status>] [appearance:<style>] <kind>...
 #                                       (the release and build bin/gate.sh expects, and the kinds
 #                                       of report it judges and keeps; known:<kind> lists that
-#                                       kind's reports as `known reports: ...` instead of failing)
+#                                       kind's reports as `known reports: ...` instead of failing;
+#                                       sip: and appearance:, which 10.14 is asked, hold csrutil's
+#                                       status and the global AppleInterfaceStyle, none being Light)
 #   host-uuid
 #   reach
 #   boottime
@@ -31,7 +33,7 @@ TAB=$(printf '\t')
 failed=0
 ok() { echo "ok $1"; }
 fail() { echo "FAIL $1: $2"; failed=1; }
-usage() { echo "usage: guest-checks.sh versions <opencore> <lilu> <virtualsmc> [<aquatransport>] | health <allowlist> <os> <build> <kind>... | reach | host-uuid | boottime" >&2; exit 2; }
+usage() { echo "usage: guest-checks.sh versions <opencore> <lilu|absent> <virtualsmc|absent> [<aquatransport>] | health <allowlist> <os> <build> [sip:<status>] [appearance:<style>] <kind>... | reach | host-uuid | boottime" >&2; exit 2; }
 
 # kext_version $1: the version kextstat lists for bundle id $1, or nothing.
 kext_version() {
@@ -39,9 +41,15 @@ kext_version() {
     kextstat -l -b "$1" 2>/dev/null | sed -n -e "s/.* $lit (\\([^)]*\\)).*/\\1/p" | sed -n 1p
 }
 
-check_kext() { # name bundle-id pin
+check_kext() { # name bundle-id pin, or absent: a release that wants it not loaded (10.14)
     have=$(kext_version "$2")
-    if [ -z "$have" ]; then
+    if [ "$3" = absent ]; then
+        if [ -z "$have" ]; then
+            ok "$1: not loaded, as this release wants"
+        else
+            fail "$1" "$2 $have is loaded, and this release wants it absent"
+        fi
+    elif [ -z "$have" ]; then
         fail "$1" "$2 is not loaded"
     elif [ "$have" = "$3" ]; then
         ok "$1"
@@ -63,10 +71,10 @@ cmd_versions() {
     fi
     check_kext lilu as.vit9696.Lilu "$2"
     check_kext virtualsmc as.vit9696.VirtualSMC "$3"
-    # 10.6 has no Aqua Transport layer yet (the parity design's G5), so the gate gives no pin, and
-    # boots the base box: the boot stack above is the whole of what it pins there.
+    # 10.6 (no layer yet, the parity design's G5) and 10.14 have no Aqua Transport layer, so the
+    # gate gives no pin, and boots the base box: the boot stack above is all it pins there.
     if [ $# -eq 3 ]; then
-        echo "n/a aquatransport: no pin given (10.6 has no Aqua Transport layer yet)"
+        echo "n/a aquatransport: no pin given (this release has no Aqua Transport layer)"
         return
     fi
     aq=$(pkgutil --pkg-info Wowfunhappy.AquaTransport 2>/dev/null | sed -n -e 's/^version: //p')
@@ -185,8 +193,12 @@ cmd_health() {
     # the others are the floor every box keeps.
     KINDS=
     KNOWN=
+    WANT_SIP=
+    WANT_STYLE=
     for k in "$@"; do
         case $k in
+            sip:?*) WANT_SIP=${k#sip:} ;;
+            appearance:?*) WANT_STYLE=${k#appearance:} ;;
             known:crash|known:shutdownStall) KINDS="$KINDS ${k#known:}"; KNOWN="$KNOWN ${k#known:}" ;;
             known:*) echo "health: ${k#known:} cannot be known: only crash and shutdownStall" >&2; exit 2 ;;
             *) KINDS="$KINDS $k" ;;
@@ -199,6 +211,24 @@ cmd_health() {
         ok os
     else
         fail os "the guest is $os ($build), want $WANT_OS ($WANT_BUILD)"
+    fi
+    # SIP as installed and the appearance as configured: asked of 10.14 only, which has both;
+    # csrutil's whole status line, so a custom configuration is not "enabled"
+    if [ -n "$WANT_SIP" ]; then
+        sip=$(csrutil status 2>&1 | head -n 1)
+        case $sip in
+            *"status: $WANT_SIP.") ok sip ;;
+            *) fail sip "csrutil says '$sip', want $WANT_SIP" ;;
+        esac
+    fi
+    if [ -n "$WANT_STYLE" ]; then
+        style=$(defaults read -g AppleInterfaceStyle 2>/dev/null)
+        style=${style:-Light}
+        if [ "$style" = "$WANT_STYLE" ]; then
+            ok appearance
+        else
+            fail appearance "the guest is $style, want $WANT_STYLE"
+        fi
     fi
     if [ ! -r "$ALLOWLIST" ]; then
         fail allowlist "cannot read $ALLOWLIST"

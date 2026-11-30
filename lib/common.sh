@@ -100,7 +100,7 @@ derived_mac() {
 }
 
 # The Mac OS X releases this project's boxes, gate and launchers know, spelled here alone.
-GUEST_MACOSX_RELEASES="10.9 10.6"
+GUEST_MACOSX_RELEASES="10.9 10.6 10.14"
 
 # known_release <r>: r is one of GUEST_MACOSX_RELEASES, exactly.
 known_release() {
@@ -109,7 +109,7 @@ known_release() {
     return 1
 }
 
-# releases_said: the releases, as a message names them ("10.9 or 10.6").
+# releases_said: the releases, as a message names them ("10.9, 10.6 or 10.14").
 releases_said() {
     printf '%s\n' "$GUEST_MACOSX_RELEASES" | sed -e 's/ \([^ ]*\)$/ or \1/' -e 's/ \([^ ]*\) or/, \1 or/g'
 }

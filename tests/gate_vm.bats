@@ -11,6 +11,9 @@ bats_require_minimum_version 1.5.0
 # The capabilities each release's box declares (templates/*/box.Vagrantfile.pkrtpl, docs/decisions/0050).
 CAPS_10_9='ssh modern-ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity'
 CAPS_10_6='ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity'
+CAPS_10_14='ssh modern-ssh sudo security-updates'
+CPU_PENRYN='Penryn,vendor=GenuineIntel,+ssse3,+sse4.1,+sse4.2'
+SMC_10_14='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'
 
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
@@ -154,9 +157,24 @@ box_release() {
     printf '# guest-macosx-release: %s\n' "$1" >> "$BOX/Vagrantfile"
     local caps=$CAPS_10_9
     [ "$1" != 10.6 ] || caps=$CAPS_10_6
+    [ "$1" != 10.14 ] || caps=$CAPS_10_14
     printf '# guest-macosx-capabilities: %s\n' "${STUB_BOX_CAPS:-$caps}" >> "$BOX/Vagrantfile"
     printf '%s\n' '  config.vm.guest = :darwin' '  config.vm.provider "qemu" do |qe|' >> "$BOX/Vagrantfile"
+    # each template's own spelling of the machine (templates/*/box.Vagrantfile.pkrtpl)
+    case $1 in
+        10.6) printf '    qe.cpu = "%s"\n' "$CPU_PENRYN" >> "$BOX/Vagrantfile" ;;
+        10.14) printf '    qe.cpu = case isa\n      when "" then "%s"\n      when "none" then "%s"\n      end\n' \
+                   "$CPU_PENRYN,+popcnt" "$CPU_PENRYN,+popcnt" >> "$BOX/Vagrantfile" ;;
+        *) printf '    qe.cpu = case isa\n      when "" then "%s"\n      when "none" then "%s"\n      end\n' \
+               "$CPU_PENRYN" "$CPU_PENRYN" >> "$BOX/Vagrantfile" ;;
+    esac
     printf '    qe.smp = "%s"\n' "${2:-2}" >> "$BOX/Vagrantfile"
+    if [ "$1" = 10.14 ]; then
+        printf '    qe.memory = "8G"\n    qe.extra_qemu_args = %%W(\n      -device VGA,vgamem_mb=64\n      -device %s\n    )\n' \
+            "$SMC_10_14" >> "$BOX/Vagrantfile"
+    else
+        printf '    qe.memory = "4G"\n' >> "$BOX/Vagrantfile"
+    fi
     printf '%s\n' '  end' 'end' >> "$BOX/Vagrantfile"
 }
 
@@ -639,7 +657,7 @@ STUB
         box_release "$r"
         run "$SCRIPT" boot "$STATE" "$BOX"
         [ "$status" -eq 3 ] || { echo "'$r': $output"; false; }
-        [[ "$output" == *"$BOX/Vagrantfile names release '$r'; gate-vm.sh knows 10.9 or 10.6"* ]] || false
+        [[ "$output" == *"$BOX/Vagrantfile names release '$r'; gate-vm.sh knows 10.9, 10.6 or 10.14"* ]] || false
     done
     [ ! -e "$STUB_QEMU_ARGV" ]
 }
@@ -661,6 +679,65 @@ STUB
         [ "$status" -eq 0 ]
         [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-smp\n3\n'* ]] || false
     done
+}
+
+@test "boot: the CPU line, memory and SMC are the box's own, as its Vagrantfile boots it; GATE_CPU and GATE_MEM override" {
+    export STUB_SSH_UP=1
+    for r in 10.9 10.6 10.14; do
+        box_release "$r" 2
+        rm -f "$STATE/qemu.pid"
+        run "$SCRIPT" boot "$STATE" "$BOX"
+        [ "$status" -eq 0 ] || { echo "$r: $output"; false; }
+        a=$(cat "$STUB_QEMU_ARGV")
+        case $r in
+            10.14) [[ "$a" == *$'\n-cpu\n'"$CPU_PENRYN,+popcnt"$'\n'* ]] || { echo "$r: $a"; false; }
+                   [[ "$a" == *$'\n-m\n8192M\n'* ]] || { echo "$r: $a"; false; }
+                   [[ "$a" == *$'\n-device\n'"$SMC_10_14"$'\n'* ]] || { echo "$r: $a"; false; } ;;
+            *) [[ "$a" == *$'\n-cpu\n'"$CPU_PENRYN"$'\n'* ]] || { echo "$r: $a"; false; }
+               [[ "$a" == *$'\n-m\n4096M\n'* ]] || { echo "$r: $a"; false; }
+               [[ "$a" != *isa-applesmc* ]] || { echo "$r: $a"; false; } ;;
+        esac
+        [[ "$output" == *"the box is Mac OS X $r ($BOX/Vagrantfile): 2 CPU(s)"* ]] || { echo "$r: $output"; false; }
+    done
+    box_release 10.14 2
+    rm -f "$STATE/qemu.pid"
+    GATE_CPU=Haswell GATE_MEM=2048 run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-cpu\nHaswell\n'* ]] || false
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-m\n2048M\n'* ]] || false
+}
+
+@test "boot: the templates' own rendered box Vagrantfiles give the gate their machine" {
+    export STUB_SSH_UP=1
+    for g in snowleopard:4096M mojave:8192M; do
+        cp "$REPO/templates/${g%%:*}/testdata/box.Vagrantfile.golden" "$BOX/Vagrantfile"
+        rm -f "$STATE/qemu.pid"
+        run "$SCRIPT" boot "$STATE" "$BOX"
+        [ "$status" -eq 0 ] || { echo "$g: $output"; false; }
+        [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-m\n'"${g#*:}"$'\n'* ]] || { echo "$g"; false; }
+    done
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-cpu\n'"$CPU_PENRYN,+popcnt"$'\n'* ]] || false
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-device\n'"$SMC_10_14"$'\n'* ]] || false
+}
+
+@test "boot: a box whose Vagrantfile gives no single CPU line or memory is refused before QEMU starts" {
+    export STUB_SSH_UP=1
+    box_release 10.14 2
+    sed -i.bak '/qe\.memory = /d' "$BOX/Vagrantfile"
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile gives no memory (no 'qe.memory = \"<n>G|<n>M\"' line): a box built before the gate read it; rebuild it"* ]] || false
+    box_release 10.9 2
+    sed -i.bak '/when "" then/d' "$BOX/Vagrantfile"
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile gives no CPU line"* ]] || false
+    box_release 10.9 2
+    sed -i.bak 's/qe\.memory = "4G"/qe.memory = "lots"/' "$BOX/Vagrantfile"
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile gives a memory of 'lots'"* ]] || false
+    [ ! -e "$STATE/qemu.pid" ]
 }
 
 @test "boot: a box whose Vagrantfile gives no single CPU count is refused before QEMU starts" {

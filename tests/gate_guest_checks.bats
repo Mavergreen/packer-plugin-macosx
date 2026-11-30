@@ -50,6 +50,18 @@ case "$1" in
     -buildVersion) echo "${STUB_BUILD:-13F1911}" ;;
 esac
 STUB
+    cat > "$STUBS/csrutil" <<'STUB'
+#!/bin/sh
+[ "$1" = status ] || exit 1
+echo "System Integrity Protection status: ${STUB_SIP:-enabled}."
+STUB
+    cat > "$STUBS/defaults" <<'STUB'
+#!/bin/sh
+# defaults read -g AppleInterfaceStyle: Dark, or no such key (Light)
+[ "$*" = "read -g AppleInterfaceStyle" ] || exit 1
+[ -n "${STUB_STYLE:-}" ] || { echo "The domain/default pair of (kCFPreferencesAnyApplication, AppleInterfaceStyle) does not exist" >&2; exit 1; }
+echo "$STUB_STYLE"
+STUB
     cat > "$STUBS/sysctl" <<'STUB'
 #!/bin/sh
 echo "${STUB_BOOTTIME:-}"
@@ -185,11 +197,24 @@ ok aquatransport" ]
     [ "$output" = "ok opencore
 ok lilu
 ok virtualsmc
-n/a aquatransport: no pin given (10.6 has no Aqua Transport layer yet)" ]
+n/a aquatransport: no pin given (this release has no Aqua Transport layer)" ]
     # the boot stack is held as tightly as on 10.9
     STUB_LILU=1.7.1 run sh "$SCRIPT" versions 1.0.7 1.7.2 1.3.7
     [ "$status" -eq 1 ]
     [[ "$output" == *"FAIL lilu: the guest runs 1.7.1, the checkout pins 1.7.2"* ]] || false
+}
+
+@test "versions with absent for a kext (10.14: QEMU's SMC, no Lilu or VirtualSMC) wants it not loaded" {
+    STUB_LILU='' STUB_VSMC='' STUB_AQUA='' run sh "$SCRIPT" versions 1.0.7 absent absent
+    [ "$status" -eq 0 ]
+    [ "$output" = "ok opencore
+ok lilu: not loaded, as this release wants
+ok virtualsmc: not loaded, as this release wants
+n/a aquatransport: no pin given (this release has no Aqua Transport layer)" ]
+    # loaded where the release wants it absent is a fail, naming what loaded
+    STUB_VSMC='' STUB_AQUA='' run sh "$SCRIPT" versions 1.0.7 absent absent
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL lilu: as.vit9696.Lilu 1.7.2 is loaded, and this release wants it absent"* ]] || false
 }
 
 @test "health passes on a clean guest" {
@@ -588,4 +613,36 @@ ERROR35='configd[13]: _CFGetHostUUIDString: unable to determine UUID for host. E
         run sh "$SCRIPT" health "$ALLOW" $WANT crash hang panic spin diag "$k"
         [ "$status" -eq 2 ] || { echo "$k: $output"; false; }
     done
+}
+
+@test "health on 10.14 holds SIP and the appearance to what the gate asks: enabled, Light" {
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 sip:enabled appearance:Light $KINDS
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok sip"* ]] || false
+    [[ "$output" == *"ok appearance"* ]] || false
+}
+
+@test "health on 10.14 fails SIP off, or a custom configuration, saying what csrutil said" {
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 STUB_SIP=disabled run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 sip:enabled $KINDS
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL sip: csrutil says 'System Integrity Protection status: disabled.', want enabled"* ]] || false
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 STUB_SIP="enabled (Custom Configuration)" run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 sip:enabled $KINDS
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL sip:"* ]] || false
+}
+
+@test "health on 10.14 fails an appearance other than the one asked for; no key is Light" {
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 STUB_STYLE=Dark run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 appearance:Light $KINDS
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL appearance: the guest is Dark, want Light"* ]] || false
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 appearance:Dark $KINDS
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL appearance: the guest is Light, want Dark"* ]] || false
+}
+
+@test "health asks nothing of SIP or the appearance unless told to (10.9, 10.6)" {
+    STUB_SIP=disabled STUB_STYLE=Dark run sh "$SCRIPT" health "$ALLOW" $WANT $KINDS
+    [ "$status" -eq 0 ]
+    [[ "$output" != *sip* ]] || false
+    [[ "$output" != *appearance* ]] || false
 }

@@ -13,7 +13,7 @@
 #   Failed: <step> -- <note> (no control run; run bin/gate.sh on main to compare)
 #
 # A step is not applicable (n/a) where the release has nothing for it to check, with the reason
-# as its note: on a 10.6 run, build-layer alone (bin/gate.sh, docs/decisions/0014), and reach in a
+# as its note: on a 10.6 or 10.14 run, build-layer alone (bin/gate.sh, docs/decisions/0014), and reach in a
 # 10.6 control run from before boxes named their capabilities. It is neither a pass nor a failure;
 # no other step may be one, and on a 10.9 run none may.
 #
@@ -93,8 +93,9 @@ structure() {
         if ($1 == "shutdown") done = 1
         if (broke && $2 != "skip") bad($1, "line " NR ": " $2 " after an earlier non-pass; must be skip")
         if (!broke && $2 == "skip") bad($1, "line " NR ": skip with no earlier non-pass")
-        if ($2 == "n/a" && rel != "10.6") bad($1, "line " NR ": " $1 " is n/a on a " rel " run, where every step applies")
+        if ($2 == "n/a" && rel == "10.9") bad($1, "line " NR ": " $1 " is n/a on a " rel " run, where every step applies")
         if ($2 == "n/a" && $1 != "build-layer" && $1 != "reach") bad($1, "line " NR ": " $1 " is n/a, which only build-layer and reach can be")
+        if ($2 == "n/a" && $1 == "reach" && rel != "10.6") bad($1, "line " NR ": reach is n/a on a " rel " run, which only reach in an old 10.6 run can be")
         if ($2 == "n/a" && $4 == "") bad($1, "line " NR ": n/a with no reason")
         if ($2 == "known" && $1 !~ /^(health|reach|host-uuid|restart-[0-9]+)$/) bad($1, "line " NR ": " $1 " is known, which only health, reach, host-uuid and the restarts can be")
         if ($2 == "known" && $4 == "") bad($1, "line " NR ": known with no note")

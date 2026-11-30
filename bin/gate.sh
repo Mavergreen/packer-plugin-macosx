@@ -6,18 +6,19 @@
 # each time, and shut it down; then the same for 10.6.8, from the user's own disc. Nothing else
 # reimplements it.
 #
-#   usage: bin/gate.sh [--release both|10.9|10.6] [--installer FILE] [--accel kvm|hvf|nvmm]
+#   usage: bin/gate.sh [--release all|10.9|10.6|10.14] [--installer FILE] [--accel kvm|hvf|nvmm]
 #                      [--work-dir DIR] [--evidence-dir DIR] [--restarts N] [--packer-cache DIR]
 #                      [--ssh-port P] [--needs CAPABILITY,...]
 #
-#   --release       both (the default): 10.9, then 10.6, the whole gate each, in the same work
-#                   dir one after the other, each release's evidence in <evidence>/<release>/ and
-#                   a combined verdict in <evidence>/summary.md that passes only when both pass.
-#                   The boot stack (OpenCore, Lilu, VirtualSMC, OVMF) is both releases', so a
-#                   change to it is gated on both (the owner's ruling R52, 2026-10-28). 10.9 or
-#                   10.6 gates that release alone, on purpose: 10.6 is never skipped in silence.
+#   --release       all (the default): 10.9, then 10.6, then 10.14, the whole gate each, in the
+#                   same work dir one after the other, each release's evidence in
+#                   <evidence>/<release>/ and a combined verdict in <evidence>/summary.md that
+#                   passes only when every one passes. The boot stack (OpenCore, Lilu, VirtualSMC,
+#                   OVMF) is every release's, so a change to it is gated on all (the owner's ruling
+#                   R52, 2026-10-28). 10.9, 10.6 or 10.14 gates that release alone, on purpose: no
+#                   release is skipped in silence. `both`, its name before 10.14, is refused.
 #   --installer     your own retail 10.6 install disc image, the snowleopard template's
-#                   installer: required for both and for 10.6, refused for 10.9. Read in place,
+#                   installer: required for all and for 10.6, refused otherwise. Read in place,
 #                   never copied into the evidence; never inside the work or evidence dir.
 #   --accel         QEMU's accelerator (kvm). Only kvm is tested; hvf and nvmm say so.
 #   --work-dir      ${MAVERICKS_BUILD_ROOT:-${TMPDIR:-/tmp}/mm-build}/gate. Needs 60 GiB free.
@@ -54,7 +55,7 @@
 #         -on-error=abort so that the failed build's QEMU and disk are still there to read; the
 #         gate stops that QEMU itself. Never an image, box, disk or DMG.
 #   exit: 0 pass, 1 a check ran and failed, 2 usage, 3 could not run the check (CI or the host);
-#         for both releases, 0 when both passed, 1 when either failed, 3 otherwise
+#         for every release, 0 when all passed, 1 when any failed, 3 otherwise
 #
 # THE RELEASES. The same steps and the same checks on both, but where 10.6 has nothing to check,
 # each said here and in docs/decisions/0014 ("The boot gate"):
@@ -65,6 +66,10 @@
 #     (MEASURED 2026-10-29), and its box does not declare outbound-tls, so a failing reach is known;
 #   - its own release: health wants 10.6.8 (10K549), the updates=security build, not 10.9.5
 #     (13F1911).
+# 10.14 is gated like 10.6, with no disc: its installer comes from Apple's catalogue. It has no
+# layer (build-layer n/a), health wants 10.14.6 (18G9323), and its box declares only ssh,
+# modern-ssh, sudo and security-updates, so its crash and .shutdownStall reports (QUEUE F46),
+# a failing reach and a failing host-uuid are known issues, not failures (docs/decisions/0050).
 # What bin/gate-vm.sh does differently for a 10.6 box (ssh-rsa, a bare shutdown) it reads from the
 # box itself, as it reads every box's CPU count; boot fails if the box is not the release the gate
 # built. THE CAPABILITIES the box declares say which checks can fail it (has_capability, below;
@@ -144,7 +149,7 @@ MANAGED='vm varstore base box-base layer box-layer plugins plugin-build packer-c
 
 usage() {
     cat <<'EOF'
-usage: gate.sh [--release both|10.9|10.6] [--installer FILE] [--accel kvm|hvf|nvmm]
+usage: gate.sh [--release all|10.9|10.6|10.14] [--installer FILE] [--accel kvm|hvf|nvmm]
                [--work-dir DIR] [--evidence-dir DIR] [--restarts N] [--packer-cache DIR]
                [--ssh-port P] [--needs CAPABILITY,...]
 EOF
@@ -161,7 +166,7 @@ inside() {
     return 1
 }
 
-release=both
+release=all
 installer=
 accel=kvm
 work=
@@ -197,11 +202,12 @@ done
 set +f
 # bin/gate-vm.sh boot refuses a box lacking one, before QEMU starts (docs/decisions/0050)
 [ -z "$needs" ] || export GATE_NEEDS="$needs"
-[ "$release" = both ] || known_release "$release" || usage_error "--release wants both, $(releases_said) (got $release)"
-if [ "$release" = both ] && [ -z "$installer" ]; then
-    usage_error "a plain gate.sh gates both releases, 10.9 then 10.6, and 10.6 needs your own retail 10.6 install disc: pass --installer <disc image>, or gate one release on purpose with --release 10.9 or --release 10.6 --installer <disc image>"
+[ "$release" != both ] || usage_error "--release both is --release all now: $(printf '%s' "$GUEST_MACOSX_RELEASES" | sed -e 's/ \([^ ]*\)$/ and \1/' -e 's/ \([^ ]*\) and/, \1 and/')"
+[ "$release" = all ] || known_release "$release" || usage_error "--release wants all, $(releases_said) (got $release)"
+if [ "$release" = all ] && [ -z "$installer" ]; then
+    usage_error "a plain gate.sh gates every release, 10.9, 10.6 then 10.14, and 10.6 needs your own retail 10.6 install disc: pass --installer <disc image>, or gate one release on purpose with --release 10.9, --release 10.14 or --release 10.6 --installer <disc image>"
 fi
-if [ "$release" != 10.9 ]; then
+if [ "$release" = all ] || [ "$release" = 10.6 ]; then
     [ -n "$installer" ] || usage_error "--release 10.6 needs --installer, your own retail 10.6 install disc image"
     if [ ! -f "$installer" ] || [ ! -r "$installer" ]; then
         usage_error "--installer $installer is not a readable file"
@@ -210,7 +216,7 @@ if [ "$release" != 10.9 ]; then
     # below that the disc is outside the work dir must see where it really is
     installer=$(real_path "$installer") || usage_error "--installer $installer: cannot follow its symlinks"
 else
-    [ -z "$installer" ] || usage_error "--installer is for 10.6: not for --release 10.9"
+    [ -z "$installer" ] || usage_error "--installer is for 10.6: not for --release $release"
 fi
 case $accel in kvm|hvf|nvmm) ;; *) usage_error "--accel wants kvm, hvf or nvmm (got $accel)" ;; esac
 case $restarts in ''|*[!0-9]*|0*) usage_error "--restarts wants a whole number of at least 1 (got $restarts)" ;; esac
@@ -303,7 +309,7 @@ if inside "$cache" "$ev" || inside "$ev" "$cache"; then
 fi
 : > "$work/$SENTINEL"
 
-# --- both releases: this script once per release, one after the other ---
+# --- every release: this script once per release, one after the other ---
 
 # shellcheck disable=SC2317,SC2329  # a trap
 both_stop() {
@@ -357,7 +363,7 @@ run_both() {
         args=(--release "$r" --work-dir "$work" --evidence-dir "$ev/$r" --accel "$accel"
               --restarts "$restarts" --ssh-port "$port")
         [ "$cache_fresh" = true ] || args+=(--packer-cache "$cache")
-        [ "$r" = 10.9 ] || args+=(--installer "$installer")
+        [ "$r" != 10.6 ] || args+=(--installer "$installer")
         log "gating Mac OS X $r (evidence: $ev/$r)"
         "$GUEST_MACOSX_REPO_ROOT/bin/gate.sh" "${args[@]}" &
         # the test seam: a signal in the window between the start and the line below
@@ -379,7 +385,7 @@ run_both() {
         sep="; "
     done
     if [ "$all" -eq 0 ]; then
-        verdict="Passed: both releases -- $verdict"
+        verdict="Passed: every release -- $verdict"
         rc=0
     else
         verdict="Not passed: $verdict"
@@ -402,7 +408,7 @@ run_both() {
     return "$rc"
 }
 
-if [ "$release" = both ]; then
+if [ "$release" = all ]; then
     rc=0
     run_both || rc=$?
     exit "$rc"
@@ -423,15 +429,17 @@ export GATE_ACCEL="$accel" GATE_SSH_PORT="$port"
 case $release in
     10.9) BASE_TEMPLATE=mavericks; BOOT_BOX=$work/box-layer; WANT_OS=10.9.5; WANT_BUILD=13F1911 ;;
     10.6) BASE_TEMPLATE=snowleopard; BOOT_BOX=$work/box-base; WANT_OS=10.6.8; WANT_BUILD=10K549 ;;
+    # Security Update 2021-005 (templates/mojave/verify.sh; MEASURED 2026-11-30, the first box)
+    10.14) BASE_TEMPLATE=mojave; BOOT_BOX=$work/box-base; WANT_OS=10.14.6; WANT_BUILD=18G9323 ;;
 esac
 
 # not_applicable <step>: the reason this release has nothing for the step to check, on stdout; or
 # status 1, it applies. 10.9 has none; 10.6 build-layer alone (gate-summary.sh refuses n/a on any
 # other step but reach, which was one in a 10.6 run from before capabilities).
 not_applicable() {
-    [ "$release" = 10.6 ] || return 1
-    case $1 in
-        build-layer) echo "10.6 has no Aqua Transport layer yet (G5): the gate boots the base box" ;;
+    case $release:$1 in
+        10.6:build-layer) echo "10.6 has no Aqua Transport layer yet (G5): the gate boots the base box" ;;
+        10.14:build-layer) echo "10.14 has no Aqua Transport layer: the gate boots the base box" ;;
         *) return 1 ;;
     esac
 }
@@ -1101,9 +1109,16 @@ check_args() { # <check>: the arguments guest-checks.sh takes for it
     case $1 in
         versions)
             CHECK_ARGS=("$exp_opencore" "$exp_lilu" "$exp_virtualsmc")
-            # no layer on 10.6 yet, so no Aqua Transport to hold to its pin
-            [ "$release" = 10.6 ] || CHECK_ARGS+=("$exp_aquatransport") ;;
-        health) CHECK_ARGS=("$GUEST_DIR/crash-allowlist.tsv" "$WANT_OS" "$WANT_BUILD" $(health_kinds)) ;;
+            # 10.14's SMC is QEMU's: its OpenCore loads neither kext, so both are held absent
+            # (docs/decisions/0048)
+            [ "$release" != 10.14 ] || CHECK_ARGS=("$exp_opencore" absent absent)
+            # no layer on 10.6 or 10.14, so no Aqua Transport to hold to its pin
+            [ "$release" != 10.9 ] || CHECK_ARGS+=("$exp_aquatransport") ;;
+        health)
+            CHECK_ARGS=("$GUEST_DIR/crash-allowlist.tsv" "$WANT_OS" "$WANT_BUILD")
+            # 10.14 as installed, SIP on, and in Apple's default appearance, which the box keeps
+            [ "$release" != 10.14 ] || CHECK_ARGS+=(sip:enabled appearance:Light)
+            CHECK_ARGS+=($(health_kinds)) ;;
         reach|host-uuid) CHECK_ARGS=() ;;
     esac
 }

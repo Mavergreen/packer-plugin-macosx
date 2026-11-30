@@ -176,15 +176,16 @@ STUB
     done
 }
 
-@test "the releases are spelled once: 10.9 and 10.6, and known_release takes exactly those" {
-    [ "$GUEST_MACOSX_RELEASES" = "10.9 10.6" ]
+@test "the releases are spelled once: 10.9, 10.6 and 10.14, and known_release takes exactly those" {
+    [ "$GUEST_MACOSX_RELEASES" = "10.9 10.6 10.14" ]
     known_release 10.9
     known_release 10.6
-    for r in '' 10.4 10.9.5 '10.9 ' ' 10.6' '10.9 10.6' 10 '*'; do
+    known_release 10.14
+    for r in '' 10.4 10.9.5 '10.9 ' ' 10.6' '10.9 10.6' 10 10.1 '*'; do
         run known_release "$r"
         [ "$status" -eq 1 ] || { echo "'$r' was known"; false; }
     done
-    [ "$(releases_said)" = "10.9 or 10.6" ]
+    [ "$(releases_said)" = "10.9, 10.6 or 10.14" ]
 }
 
 @test "real_path follows a file's symlinks to the file itself, portably (no readlink -f)" {

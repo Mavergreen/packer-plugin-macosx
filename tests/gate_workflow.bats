@@ -434,9 +434,10 @@ assert got == want, (got, want)
 
 @test "the scope rows gate each path on the releases it can break, and skip OpenSSH, saying why" {
     s="$REPO/gate/scope.tsv"
-    grep -qx "assets/pins/sources.tsv	gate:10.9,10.6	.*" "$s"
+    grep -qx "assets/pins/sources.tsv	gate:10.9,10.6,10.14	.*" "$s"
     grep -qx "assets/firmware/config.plist	gate:10.9	.*" "$s"
     grep -qx "assets/firmware/snowleopard/config.plist	gate:10.6	.*" "$s"
+    grep -qx "assets/firmware/mojave/config.plist	gate:10.14	.*" "$s"
     grep -qx "templates/mavericks-aquatransport/aquatransport.pkr.hcl	gate:10.9	.*" "$s"
     grep -qxF "components/**	skip	OpenSSH has its own on-VM smoke test before it releases; the owner, 2026-10-12" "$s"
     run grep -n "gated by hand\|no 10.6 disc" "$s"
@@ -501,7 +502,7 @@ EOF
         GATE_FORCE='' GATE_CONTROL_REF='' run bash "$w/step.sh"
     [ "$status" -eq 0 ]
     [ "$(cat "$w/out")" = "$(printf '%s\n' 'decision=not-gated' 'reason=not a Renovate update' 'control_ref=' \
-        'event=pull_request' 'releases=["10.9","10.6"]' 'release_list=')" ]
+        'event=pull_request' 'releases=["10.9","10.6","10.14"]' 'release_list=')" ]
 }
 
 @test "renovate's Packer manager reads every workflow that sets up Packer, and no other" {

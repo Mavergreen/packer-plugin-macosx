@@ -47,7 +47,7 @@ EOF
 # change <path>...: commit a change to each path on the current branch; HEAD is the head
 change() {
     local p
-    for p in "$@"; do echo changed >> "$R/$p"; done
+    for p in "$@"; do mkdir -p "$(dirname "$R/$p")"; echo changed >> "$R/$p"; done
     git -C "$R" add -A
     git -C "$R" commit -qm change
     HEAD=$(git -C "$R" rev-parse HEAD)
@@ -77,7 +77,7 @@ bats_require_minimum_version 1.5.0
     [ "$status" -eq 0 ]
     [ "${#lines[@]}" -eq 2 ]
     [ "${lines[0]}" = "gated a release" ]
-    [ "${lines[1]}" = "releases 10.9 10.6" ]
+    [ "${lines[1]}" = "releases 10.9 10.6 10.14" ]
     [ ! -e "$VERIFY_LOG" ]
 }
 
@@ -87,7 +87,7 @@ bats_require_minimum_version 1.5.0
     [ "$status" -eq 0 ]
     [ "${#lines[@]}" -eq 2 ]
     [ "${lines[0]}" = "gated dispatched with force" ]
-    [ "${lines[1]}" = "releases 10.9 10.6" ]
+    [ "${lines[1]}" = "releases 10.9 10.6 10.14" ]
 }
 
 @test "force counts only on a dispatch: a pull_request with GATE_FORCE set is judged as usual" {
@@ -153,7 +153,7 @@ bats_require_minimum_version 1.5.0
     [ "$status" -eq 0 ]
     [ "${#lines[@]}" -eq 2 ]
     [ "${lines[0]}" = "gated changed: assets/pins/sources.tsv" ]
-    [ "${lines[1]}" = "releases 10.9 10.6" ]
+    [ "${lines[1]}" = "releases 10.9 10.6 10.14" ]
 }
 
 @test "an Aqua Transport bump is gated on 10.9 alone" {
@@ -182,6 +182,16 @@ bats_require_minimum_version 1.5.0
     scope "$BASE" "$HEAD" renovate/thing pull_request
     [ "${#lines[@]}" -eq 2 ]
     [ "${lines[1]}" = "releases 10.9 10.6" ]
+}
+
+@test "10.14's config.plist is gated on 10.14 alone, and with 10.6's on both, in release order" {
+    change assets/firmware/mojave/config.plist
+    scope "$BASE" "$HEAD" renovate/thing pull_request
+    [ "${lines[0]}" = "gated changed: assets/firmware/mojave/config.plist" ]
+    [ "${lines[1]}" = "releases 10.14" ]
+    change assets/firmware/snowleopard/config.plist
+    scope "$BASE" "$HEAD" renovate/thing pull_request
+    [ "${lines[1]}" = "releases 10.6 10.14" ]
 }
 
 @test "a not-gated change prints one line, naming no releases" {

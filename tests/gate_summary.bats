@@ -304,8 +304,10 @@ allpass() { full "$1"; }
     [[ "${lines[0]}" == "No clear regression: the control could not run -- "* ]] || false
 }
 
-# the notes bin/gate.sh writes for 10.6's two n/a steps, read from it so they never drift
-sl_note() { sed -n "s/^ *$1) echo \"\(.*\)\" ;;\$/\1/p" "$REPO/bin/gate.sh"; }
+# rel_note <release> <step>: the note bin/gate.sh writes for that release's n/a step, read from
+# it so they never drift
+rel_note() { sed -n "s/^ *$1:$2) echo \"\(.*\)\" ;;\$/\1/p" "$REPO/bin/gate.sh"; }
+sl_note() { rel_note 10.6 "$1"; }
 
 # The note a 10.6 run's reach had as n/a, before boxes named their capabilities: a control run
 # from then is still read.
@@ -329,6 +331,20 @@ sl() {
     [ "$status" -eq 0 ]
     [ "${lines[0]}" = "Passed: every step that applies, 3 restarts; not applicable: build-layer" ]
     [[ "$output" == *"| build-layer | n/a | 3 | $(sl_note build-layer) |"* ]] || false
+}
+
+@test "a 10.14 run: build-layer not applicable, with its reason, passes and names it; reach is never n/a there" {
+    [ -n "$(rel_note 10.14 build-layer)" ]
+    c=$(full cand "build-layer:n/a:$(rel_note 10.14 build-layer)")
+    echo 10.14 > "$c/release.txt"
+    run "$S" "$c"
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "Passed: every step that applies, 3 restarts; not applicable: build-layer" ]
+    c=$(full bad "build-layer:n/a:$(rel_note 10.14 build-layer)" "reach:n/a:$OLD_REACH_NOTE")
+    echo 10.14 > "$c/release.txt"
+    run "$S" "$c"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"reach is n/a on a 10.14 run, which only reach in an old 10.6 run can be"* ]] || false
 }
 
 @test "a 10.6 run from before capabilities, its reach n/a, is still read" {
