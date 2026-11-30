@@ -365,6 +365,25 @@ are what a Linux fetcher can reuse. It pins no hashes; Virtual Intel
 Mac's catalogue (above) does. Fetching media for other releases belongs to
 longboat, whose design records these as candidate recipes.
 
+### ninxsoft/Mist: assembling 10.14's app from the catalogue
+
+<https://github.com/ninxsoft/Mist> (read at e2067cc; mist-cli at 26314b3),
+2026-11-29. It assembles "Install macOS Mojave.app" from a catalogue
+product's files with `installer -pkg <product>.English.dist -target
+<HFS+ volume>` and the environment variable `CM_BUILD=CM_BUILD`
+(`InstallerCreator.swift`, lines 20-80). It checks each file's size and
+chunklist and pins nothing. It needs a macOS host, and it makes the app,
+not an unattended install. The 10.14 hook runs the same command in the
+guest's recovery (`docs/decisions/0049`).
+
+### Kruszoneq/macUSB
+
+<https://github.com/Kruszoneq/macUSB> (read at 777ed53), 2026-11-29. It
+assembles the same app by hand, from `InstallAssistantAuto.pkg`,
+`InstallESDDmg.pkg` and `RecoveryHDMetaDmg.pkg`, without `installer(8)`
+(`MacOSAssemblyLegacyFlow.swift`, lines 60-135). It is not used here:
+the hand assembly was never measured, and `installer(8)` in recovery was.
+
 ### Rejected installer sources
 
 - **OpenCore's `macrecovery.py`** (10.9 invocation `-b

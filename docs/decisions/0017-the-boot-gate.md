@@ -248,7 +248,9 @@ What changed: the gate knows three releases, 10.9, 10.6 and 10.14, and
 name before, is refused, naming `all`. 10.14 is gated as 10.6 is, with
 no layer (`build-layer` n/a) and its own release for health (10.14.6,
 18G9323), but with no disc: its installer comes from Apple's catalogue,
-as a user's build does. `gate/scope.tsv` gates `assets/pins/sources.tsv`
+as a user's build does. `versions` holds its OpenCore to the pin and
+holds Lilu and VirtualSMC absent: 10.14's SMC is QEMU's, and a kext of
+either loaded there is a fail (`docs/decisions/0048`). `gate/scope.tsv` gates `assets/pins/sources.tsv`
 on all three and `assets/firmware/mojave/config.plist` on 10.14.
 
 Its box declares `ssh modern-ssh sudo security-updates` and nothing

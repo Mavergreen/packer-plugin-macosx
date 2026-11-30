@@ -470,3 +470,19 @@ mavericks-vm's `scripts/boot.sh` hard-codes the box's argv. Its change
 this decision, so that its self-test boots new images with the new argv.
 Old images under the new argv booted in the final review's one run, but
 that is one box, not the self-test.
+
+## Amended 2026-11-30: 10.14's machine
+
+`templates/mojave/` has the same devices as above: OpenCore on
+virtio-blk at `0x10`, EHCI at `0x1d.0` with `usb-kbd` and `usb-tablet`.
+It adds two more:
+
+- **`isa-applesmc`, with Apple's OSK string.** 10.14 does not boot
+  without an SMC that answers with Apple's key, and with this device it
+  needs no VirtualSMC (`docs/decisions/0048`).
+- **In a build only, a third AHCI disk, the stage.** It is an empty HFS+
+  disk with `snapshot=on`, where the hook assembles the installer app
+  (`docs/decisions/0049`). The box has no stage disk.
+
+10.14 has no virtio driver either (REASONED: Apple's arrived with
+macOS 11), so the guest never sees OpenCore's disk.
