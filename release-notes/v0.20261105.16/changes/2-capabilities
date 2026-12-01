@@ -1,0 +1,1 @@
+Each box now names what it promises on a guest-macosx-capabilities line, and the boot gate reports a check it does not promise as a known issue, not a failure.
