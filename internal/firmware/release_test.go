@@ -211,3 +211,70 @@ func TestEFIImageUsesTheReleasesPlist(t *testing.T) {
 		t.Fatal("a default 10.6 image does not carry assets/firmware/snowleopard/config.plist verbatim")
 	}
 }
+
+// TestMojaveConfigDiffersOnlyAsDocumented: 10.14's config.plist is 10.9's
+// with exactly the changes assets/firmware/README.md explains -- APFS
+// scanned and jump-started, its driver accepted at any date and version,
+// Lilu and VirtualSMC left out (QEMU's isa-applesmc is 10.14's SMC), and
+// the description naming the OS -- and nothing else (all MEASURED
+// 2026-11-29).
+func TestMojaveConfigDiffersOnlyAsDocumented(t *testing.T) {
+	mav, mo := releasePlist(t, Mavericks), releasePlist(t, Mojave)
+	intKey := func(b []byte, k string) string {
+		m := regexp.MustCompile(`<key>` + k + `</key>\s*<integer>(-?\d+)</integer>`).FindSubmatch(b)
+		if m == nil {
+			return ""
+		}
+		return string(m[1])
+	}
+	for k, want := range map[string]string{"ScanPolicy": "66307", "MinDate": "-1", "MinVersion": "-1"} {
+		if got := intKey(mo, k); got != want {
+			t.Errorf("10.14's %s = %s; want %s", k, got, want)
+		}
+	}
+	if boolKey(mo, "EnableJumpstart") != "true" {
+		t.Error("10.14's EnableJumpstart is not true: OpenCore cannot see an APFS volume without it")
+	}
+	kextEnabled := regexp.MustCompile(`(<key>BundlePath</key>\s*<string>(Lilu|VirtualSMC)\.kext</string>(?s:.*?)<key>Enabled</key>\s*)<(true|false)/>`)
+	for _, m := range kextEnabled.FindAllSubmatch(mo, -1) {
+		if string(m[3]) != "false" {
+			t.Errorf("10.14 injects %s.kext; QEMU's isa-applesmc is its SMC", m[2])
+		}
+	}
+	if got := ProductName(mo); got != Mojave.DefaultSMBIOS {
+		t.Errorf("10.14's config.plist names %s; want %s", got, Mojave.DefaultSMBIOS)
+	}
+	normalize := func(b []byte) string {
+		s := string(b)
+		for _, k := range []string{"ScanPolicy", "MinDate", "MinVersion"} {
+			s = regexp.MustCompile(`(<key>`+k+`</key>\s*)<integer>-?\d+</integer>`).ReplaceAllString(s, "${1}<X/>")
+		}
+		s = regexp.MustCompile(`(<key>EnableJumpstart</key>\s*)<(true|false)/>`).ReplaceAllString(s, "${1}<X/>")
+		s = kextEnabled.ReplaceAllString(s, "${1}<X/>")
+		return regexp.MustCompile(`for (OS X 10\.9\.5|macOS 10\.14\.6)`).ReplaceAllString(s, "for OS")
+	}
+	if normalize(mav) != normalize(mo) {
+		t.Fatal("10.14's config.plist differs from 10.9's beyond the documented changes")
+	}
+}
+
+func TestMojaveDefaultModel(t *testing.T) {
+	if Mojave.Name != "mojave" || Mojave.Version != "10.14" || Mojave.DefaultSMBIOS != "iMac14,2" {
+		t.Fatalf("Mojave = %+v", Mojave)
+	}
+	if s, _ := Mojave.SMBIOSVerdict("iMac14,2"); s != "VERIFIED" {
+		t.Fatalf("iMac14,2 is %s for 10.14; want VERIFIED", s)
+	}
+}
+
+func TestEFIImageUsesMojavesPlist(t *testing.T) {
+	f := newFixture(t)
+	shipped(f)
+	img, err := f.b.EFIImage(context.Background(), Mojave, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readEFI(t, img).files["/EFI/OC/config.plist"]; string(got) != string(releasePlist(t, Mojave)) {
+		t.Fatal("a default 10.14 image does not carry assets/firmware/mojave/config.plist verbatim")
+	}
+}

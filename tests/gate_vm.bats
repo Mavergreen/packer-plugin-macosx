@@ -8,6 +8,13 @@
 
 bats_require_minimum_version 1.5.0
 
+# The capabilities each release's box declares (templates/*/box.Vagrantfile.pkrtpl, docs/decisions/0050).
+CAPS_10_9='ssh modern-ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity'
+CAPS_10_6='ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity'
+CAPS_10_14='ssh modern-ssh sudo security-updates'
+CPU_PENRYN='Penryn,vendor=GenuineIntel,+ssse3,+sse4.1,+sse4.2'
+SMC_10_14='isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc'
+
 setup() {
     REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
     SCRIPT="$REPO/bin/gate-vm.sh"
@@ -25,6 +32,7 @@ setup() {
     # for the tests that drive a guest without booting one.
     box_release 10.9
     echo 10.9 > "$STATE/release"
+    echo "$CAPS_10_9" > "$STATE/capabilities"
     for c in shutdown reboot halt poweroff systemctl sudo; do
         cat > "$STUBS/$c" <<'STUB'
 #!/bin/sh
@@ -143,12 +151,30 @@ STUB
 }
 
 # box_release <release> [<smp>]: the box's Vagrantfile, as its template renders it, naming
-# <release> and booting <smp> CPUs (2 unless given)
+# <release>, that release's capabilities (or STUB_BOX_CAPS), and booting <smp> CPUs (2 unless given)
 box_release() {
     printf '%s\n' 'Vagrant.configure("2") do |config|' > "$BOX/Vagrantfile"
     printf '# guest-macosx-release: %s\n' "$1" >> "$BOX/Vagrantfile"
+    local caps=$CAPS_10_9
+    [ "$1" != 10.6 ] || caps=$CAPS_10_6
+    [ "$1" != 10.14 ] || caps=$CAPS_10_14
+    printf '# guest-macosx-capabilities: %s\n' "${STUB_BOX_CAPS:-$caps}" >> "$BOX/Vagrantfile"
     printf '%s\n' '  config.vm.guest = :darwin' '  config.vm.provider "qemu" do |qe|' >> "$BOX/Vagrantfile"
+    # each template's own spelling of the machine (templates/*/box.Vagrantfile.pkrtpl)
+    case $1 in
+        10.6) printf '    qe.cpu = "%s"\n' "$CPU_PENRYN" >> "$BOX/Vagrantfile" ;;
+        10.14) printf '    qe.cpu = case isa\n      when "" then "%s"\n      when "none" then "%s"\n      end\n' \
+                   "$CPU_PENRYN,+popcnt" "$CPU_PENRYN,+popcnt" >> "$BOX/Vagrantfile" ;;
+        *) printf '    qe.cpu = case isa\n      when "" then "%s"\n      when "none" then "%s"\n      end\n' \
+               "$CPU_PENRYN" "$CPU_PENRYN" >> "$BOX/Vagrantfile" ;;
+    esac
     printf '    qe.smp = "%s"\n' "${2:-2}" >> "$BOX/Vagrantfile"
+    if [ "$1" = 10.14 ]; then
+        printf '    qe.memory = "8G"\n    qe.extra_qemu_args = %%W(\n      -device VGA,vgamem_mb=64\n      -device %s\n    )\n' \
+            "$SMC_10_14" >> "$BOX/Vagrantfile"
+    else
+        printf '    qe.memory = "4G"\n' >> "$BOX/Vagrantfile"
+    fi
     printf '%s\n' '  end' 'end' >> "$BOX/Vagrantfile"
 }
 
@@ -631,7 +657,7 @@ STUB
         box_release "$r"
         run "$SCRIPT" boot "$STATE" "$BOX"
         [ "$status" -eq 3 ] || { echo "'$r': $output"; false; }
-        [[ "$output" == *"$BOX/Vagrantfile names release '$r'; gate-vm.sh knows 10.9 or 10.6"* ]] || false
+        [[ "$output" == *"$BOX/Vagrantfile names release '$r'; gate-vm.sh knows 10.9, 10.6 or 10.14"* ]] || false
     done
     [ ! -e "$STUB_QEMU_ARGV" ]
 }
@@ -655,9 +681,68 @@ STUB
     done
 }
 
+@test "boot: the CPU line, memory and SMC are the box's own, as its Vagrantfile boots it; GATE_CPU and GATE_MEM override" {
+    export STUB_SSH_UP=1
+    for r in 10.9 10.6 10.14; do
+        box_release "$r" 2
+        rm -f "$STATE/qemu.pid"
+        run "$SCRIPT" boot "$STATE" "$BOX"
+        [ "$status" -eq 0 ] || { echo "$r: $output"; false; }
+        a=$(cat "$STUB_QEMU_ARGV")
+        case $r in
+            10.14) [[ "$a" == *$'\n-cpu\n'"$CPU_PENRYN,+popcnt"$'\n'* ]] || { echo "$r: $a"; false; }
+                   [[ "$a" == *$'\n-m\n8192M\n'* ]] || { echo "$r: $a"; false; }
+                   [[ "$a" == *$'\n-device\n'"$SMC_10_14"$'\n'* ]] || { echo "$r: $a"; false; } ;;
+            *) [[ "$a" == *$'\n-cpu\n'"$CPU_PENRYN"$'\n'* ]] || { echo "$r: $a"; false; }
+               [[ "$a" == *$'\n-m\n4096M\n'* ]] || { echo "$r: $a"; false; }
+               [[ "$a" != *isa-applesmc* ]] || { echo "$r: $a"; false; } ;;
+        esac
+        [[ "$output" == *"the box is Mac OS X $r ($BOX/Vagrantfile): 2 CPU(s)"* ]] || { echo "$r: $output"; false; }
+    done
+    box_release 10.14 2
+    rm -f "$STATE/qemu.pid"
+    GATE_CPU=Haswell GATE_MEM=2048 run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ]
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-cpu\nHaswell\n'* ]] || false
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-m\n2048M\n'* ]] || false
+}
+
+@test "boot: the templates' own rendered box Vagrantfiles give the gate their machine" {
+    export STUB_SSH_UP=1
+    for g in snowleopard:4096M mojave:8192M; do
+        cp "$REPO/templates/${g%%:*}/testdata/box.Vagrantfile.golden" "$BOX/Vagrantfile"
+        rm -f "$STATE/qemu.pid"
+        run "$SCRIPT" boot "$STATE" "$BOX"
+        [ "$status" -eq 0 ] || { echo "$g: $output"; false; }
+        [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-m\n'"${g#*:}"$'\n'* ]] || { echo "$g"; false; }
+    done
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-cpu\n'"$CPU_PENRYN,+popcnt"$'\n'* ]] || false
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-device\n'"$SMC_10_14"$'\n'* ]] || false
+}
+
+@test "boot: a box whose Vagrantfile gives no single CPU line or memory is refused before QEMU starts" {
+    export STUB_SSH_UP=1
+    box_release 10.14 2
+    sed -i.bak '/qe\.memory = /d' "$BOX/Vagrantfile"
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile gives no memory (no 'qe.memory = \"<n>G|<n>M\"' line): a box built before the gate read it; rebuild it"* ]] || false
+    box_release 10.9 2
+    sed -i.bak '/when "" then/d' "$BOX/Vagrantfile"
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile gives no CPU line"* ]] || false
+    box_release 10.9 2
+    sed -i.bak 's/qe\.memory = "4G"/qe.memory = "lots"/' "$BOX/Vagrantfile"
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile gives a memory of 'lots'"* ]] || false
+    [ ! -e "$STATE/qemu.pid" ]
+}
+
 @test "boot: a box whose Vagrantfile gives no single CPU count is refused before QEMU starts" {
     export STUB_SSH_UP=1
-    printf '%s\n' 'Vagrant.configure("2") do |config|' '# guest-macosx-release: 10.6' 'end' > "$BOX/Vagrantfile"
+    printf '%s\n' 'Vagrant.configure("2") do |config|' '# guest-macosx-release: 10.6' "# guest-macosx-capabilities: $CAPS_10_6" 'end' > "$BOX/Vagrantfile"
     run "$SCRIPT" boot "$STATE" "$BOX"
     [ "$status" -eq 3 ]
     [[ "$output" == *"$BOX/Vagrantfile gives no CPU count (no 'qe.smp = \"<n>\"' line): a box built before the gate read it; rebuild it"* ]] || false
@@ -691,7 +776,7 @@ STUB
     cmp "$BATS_TEST_TMPDIR/argv-10.9" "$BATS_TEST_TMPDIR/argv-10.6"
 }
 
-@test "ssh, put, boot: 10.6 accepts ssh-rsa, as its box's Vagrantfile does, for Apple's OpenSSH 5.2; 10.9 never" {
+@test "ssh, put, boot: a box without modern-ssh (10.6) accepts ssh-rsa, as its box's Vagrantfile does, for Apple's OpenSSH 5.2; one with it never" {
     export STUB_SSH_UP=1
     run "$SCRIPT" ssh "$STATE" true
     [ "$status" -eq 0 ]
@@ -700,7 +785,7 @@ STUB
     run grep -c 'ssh-rsa' "$STUB_LOG"
     [ "$output" = 0 ]
     : > "$STUB_LOG"
-    echo 10.6 > "$STATE/release"
+    echo "$CAPS_10_6" > "$STATE/capabilities"
     run "$SCRIPT" ssh "$STATE" true
     [ "$status" -eq 0 ]
     run "$SCRIPT" put "$STATE" /tmp/local.txt /Users/vagrant/gate/x
@@ -933,4 +1018,71 @@ STUB
     [ "$status" -eq 0 ] || { echo "$status: $output"; false; }
     [ ! -e "$STATE/qemu.pid" ]
     [ "$(awk '/^kill -TERM / { phase=1 } /^kill -KILL / { phase=2 } /^poll 1$/ { if (phase==1) term++; if (phase==2) ack++ } END { print term+0, ack+0 }' "$STUB_LOG")" = "9 1" ]
+}
+
+@test "boot: the box's capabilities are its Vagrantfile's guest-macosx-capabilities line, kept in the state dir" {
+    export STUB_SSH_UP=1
+    for r in 10.9 10.6; do
+        box_release "$r"
+        rm -f "$STATE/qemu.pid" "$STATE/capabilities"
+        run "$SCRIPT" boot "$STATE" "$BOX"
+        [ "$status" -eq 0 ] || { echo "$r: $output"; false; }
+        if [ "$r" = 10.6 ]; then want=$CAPS_10_6; else want=$CAPS_10_9; fi
+        [ "$(cat "$STATE/capabilities")" = "$want" ]
+        [[ "$output" == *"it keeps: $want"* ]] || { echo "$output"; false; }
+    done
+}
+
+@test "boot: a box naming no capabilities, two lines of them, an unknown one, one twice, or none without ssh is status 3, and nothing starts" {
+    export STUB_SSH_UP=1
+    printf '%s\n' 'Vagrant.configure("2") do |config|' '# guest-macosx-release: 10.9' '  config.vm.provider "qemu" do |qe|' '    qe.smp = "2"' '  end' 'end' > "$BOX/Vagrantfile"
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile names no capabilities (no '# guest-macosx-capabilities: ' line): a box built before boxes named them; rebuild it"* ]] || { echo "$output"; false; }
+    box_release 10.9
+    echo '# guest-macosx-capabilities: ssh' >> "$BOX/Vagrantfile"
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile names its capabilities on more than one line"* ]] || false
+    STUB_BOX_CAPS='ssh teleport' box_release 10.9
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile names capability 'teleport'; gate-vm.sh knows "*" or outbound-tls"* ]] || { echo "$output"; false; }
+    STUB_BOX_CAPS='ssh sudo ssh' box_release 10.9
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile names capability 'ssh' twice"* ]] || false
+    STUB_BOX_CAPS='sudo modern-ssh' box_release 10.9
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$BOX/Vagrantfile does not declare ssh: the gate drives every guest over SSH, so it cannot hold this box to anything"* ]] || false
+    [ ! -e "$STUB_QEMU_ARGV" ]
+}
+
+@test "boot: GATE_NEEDS naming a capability the box lacks is status 1, a verdict on the box, before QEMU starts, naming each one" {
+    export STUB_SSH_UP=1
+    box_release 10.6
+    GATE_NEEDS='modern-ssh,outbound-tls sudo' run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the box ($BOX) lacks what this run needs: modern-ssh outbound-tls"* ]] || { echo "$output"; false; }
+    [ ! -e "$STUB_QEMU_ARGV" ]
+    # names, never globs: a file named ssh in the cwd does not make '*' a capability
+    ( cd "$BATS_TEST_TMPDIR" && : > ssh && GATE_NEEDS='*' "$SCRIPT" boot "$STATE" "$BOX" ) && false
+    [ ! -e "$STUB_QEMU_ARGV" ]
+    GATE_NEEDS='sudo, prompt-shutdown' run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "boot: GATE_NEEDS naming a capability nobody knows is a usage error, before the box is read" {
+    rm "$BOX/Vagrantfile"
+    GATE_NEEDS='ssh teleport' run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"GATE_NEEDS names capability 'teleport'; gate-vm.sh knows "* ]] || { echo "$output"; false; }
+}
+
+@test "ssh: a state dir with no capabilities recorded is a usage error, as one with no release is" {
+    rm "$STATE/capabilities"
+    run "$SCRIPT" ssh "$STATE" true
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"no capabilities recorded in $STATE/capabilities (boot it with gate-vm.sh boot)"* ]] || { echo "$output"; false; }
 }

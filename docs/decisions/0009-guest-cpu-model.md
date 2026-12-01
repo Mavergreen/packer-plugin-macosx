@@ -202,3 +202,14 @@ table for every engine").
   booted and proved themselves on GitHub's AMD runners, with
   `vendor=GenuineIntel` (above).
 - **Throughput per model.** Only KVM against TCG was compared (above), not one model against another.
+
+## Amended 2026-11-30: 10.14 needs SSE4.2 and POPCNT
+
+macOS 10.14 needs SSE4.2 and POPCNT. So 10.14's default line is 10.9's
+plus `+popcnt`, `Penryn,vendor=GenuineIntel,+ssse3,+sse4.1,+sse4.2,+popcnt`,
+and its box's `none` level is the same line; `avx` and `avx2` are 10.9's,
+which carry both already (on 10.14 REASONED, not booted; QUEUE). 10.9's and
+10.6's lines do not change. The `mojave` build refuses a KVM
+host that lacks either flag before anything boots
+(`hostcheck.CheckHostFor`, asked for by `mojave-media` alone), and names
+the flag. A 10.9 or 10.6 build asks nothing new of its host.

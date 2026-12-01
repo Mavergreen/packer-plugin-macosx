@@ -60,8 +60,9 @@ tool), `skip` (every row after the first that is neither pass nor n/a), or
 - `shutdown`: the guest powers off when asked, within a bound.
 
 A step is `n/a` only where the release has nothing for it to check, with
-the reason as its note: on 10.6, `build-layer` and `reach`
-(`docs/decisions/0014`, item 9).
+the reason as its note: on 10.6 and 10.14, `build-layer` alone
+(`docs/decisions/0014`, item 9; 10.6's `reach` was one too until boxes
+named their capabilities, `docs/decisions/0050`).
 
 ### The verdicts
 
@@ -69,11 +70,16 @@ The first line of the summary is one of (`bin/gate-summary.sh`):
 
     Passed: every step, <N> restarts
     Passed: every step that applies, <N> restarts; not applicable: <step>, ...
+    Passed: every step that applies, <N> restarts; known issues: <step>, ...[; not applicable: ...]
     Regression: <step> -- <note>
     No clear regression: CI itself failed at <step> -- <note>
     No clear regression: main fails it too -- the control failed <step> -- <note>
     No clear regression: the control could not run -- <step> -- <note>
     Failed: <step> -- <note> (no control run; run bin/gate.sh on main to compare)
+
+A known step found only what the box does not promise
+(`docs/decisions/0050`); it passes, and the summary lists it under Known
+issues with the box's capabilities.
 
 `Regression` needs a control: when the candidate fails a check, the same
 gate runs on the control's tree, and only a control that passed that step
@@ -104,17 +110,18 @@ the packer cache, and CI uploads only the evidence dir, kept 30 days.
 
 ### Where it runs
 
-- Locally, on both releases by default (the owner's ruling R52: the boot
-  stack is both releases', so a change to it is gated on both, and
-  skipping 10.6 is never silent). KVM is the only tested accelerator;
+- Locally, on every release by default (`--release all`; the owner's
+  ruling R52: the boot stack is every release's, so a change to it is
+  gated on all, and skipping one is never silent). KVM is the only tested accelerator;
   `--accel hvf` and `nvmm` are accepted and say they are untested.
 - On GitHub (`gate.yml`), on GitHub's hosted KVM, once for each release
   the change touches (`gate/scope.tsv`; amended 2026-11-23, below):
   - on Renovate's PRs that move a `gate:<releases>` row of
     `gate/scope.tsv`, booting only the releases that row names
-    (`assets/pins/sources.tsv`: 10.9 and 10.6;
+    (`assets/pins/sources.tsv`: 10.9, 10.6 and 10.14;
     `assets/firmware/config.plist`: 10.9;
-    `assets/firmware/snowleopard/config.plist`: 10.6; Aqua Transport's
+    `assets/firmware/snowleopard/config.plist`: 10.6;
+    `assets/firmware/mojave/config.plist`: 10.14; Aqua Transport's
     pin: 10.9); its paths are exactly
     `repackage-on-ingredient-bump.yml`'s, each `skip` row saying why;
   - before every release, a person's and the repackage's alike:
@@ -230,3 +237,25 @@ Why, the owner's rulings:
 
 What does not change: the plugin itself still takes the user's own disc
 (`installer`; ADR 0014, item 1). Only CI fetches the pinned copy.
+
+## Amended 2026-11-30: 10.14 in the gate
+
+Status: accepted (the Mojave guest, ADRs 0047-0049; capabilities, ADR
+0050).
+
+What changed: the gate knows three releases, 10.9, 10.6 and 10.14, and
+`--release all` (the default) gates each in turn; `both`, the default's
+name before, is refused, naming `all`. 10.14 is gated as 10.6 is, with
+no layer (`build-layer` n/a) and its own release for health (10.14.6,
+18G9323), but with no disc: its installer comes from Apple's catalogue,
+as a user's build does. `versions` holds its OpenCore to the pin and
+holds Lilu and VirtualSMC absent: 10.14's SMC is QEMU's, and a kext of
+either loaded there is a fail (`docs/decisions/0048`). `gate/scope.tsv` gates `assets/pins/sources.tsv`
+on all three and `assets/firmware/mojave/config.plist` on 10.14.
+
+Its box declares `ssh modern-ssh sudo security-updates` and nothing
+else, so the gate holds it to the floor and those four: its crash and
+`.shutdownStall` reports (QUEUE F46), a failing `reach` and a failing
+`host-uuid` are known issues, kept and listed, never a failure. Each
+of those becomes a capability only through a reviewed template change
+the gate then proves (ADR 0050).

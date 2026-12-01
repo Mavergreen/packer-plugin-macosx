@@ -6,18 +6,19 @@
 # each time, and shut it down; then the same for 10.6.8, from the user's own disc. Nothing else
 # reimplements it.
 #
-#   usage: bin/gate.sh [--release both|10.9|10.6] [--installer FILE] [--accel kvm|hvf|nvmm]
+#   usage: bin/gate.sh [--release all|10.9|10.6|10.14] [--installer FILE] [--accel kvm|hvf|nvmm]
 #                      [--work-dir DIR] [--evidence-dir DIR] [--restarts N] [--packer-cache DIR]
-#                      [--ssh-port P]
+#                      [--ssh-port P] [--needs CAPABILITY,...]
 #
-#   --release       both (the default): 10.9, then 10.6, the whole gate each, in the same work
-#                   dir one after the other, each release's evidence in <evidence>/<release>/ and
-#                   a combined verdict in <evidence>/summary.md that passes only when both pass.
-#                   The boot stack (OpenCore, Lilu, VirtualSMC, OVMF) is both releases', so a
-#                   change to it is gated on both (the owner's ruling R52, 2026-10-28). 10.9 or
-#                   10.6 gates that release alone, on purpose: 10.6 is never skipped in silence.
+#   --release       all (the default): 10.9, then 10.6, then 10.14, the whole gate each, in the
+#                   same work dir one after the other, each release's evidence in
+#                   <evidence>/<release>/ and a combined verdict in <evidence>/summary.md that
+#                   passes only when every one passes. The boot stack (OpenCore, Lilu, VirtualSMC,
+#                   OVMF) is every release's, so a change to it is gated on all (the owner's ruling
+#                   R52, 2026-10-28). 10.9, 10.6 or 10.14 gates that release alone, on purpose: no
+#                   release is skipped in silence. `both`, its name before 10.14, is refused.
 #   --installer     your own retail 10.6 install disc image, the snowleopard template's
-#                   installer: required for both and for 10.6, refused for 10.9. Read in place,
+#                   installer: required for all and for 10.6, refused otherwise. Read in place,
 #                   never copied into the evidence; never inside the work or evidence dir.
 #   --accel         QEMU's accelerator (kvm). Only kvm is tested; hvf and nvmm say so.
 #   --work-dir      ${MAVERICKS_BUILD_ROOT:-${TMPDIR:-/tmp}/mm-build}/gate. Needs 60 GiB free.
@@ -32,10 +33,14 @@
 #                   A selected cache may not overlap paths the gate removes or writes.
 #                   The default cache must not be a symlink.
 #   --ssh-port      the host port forwarded to the guest's SSH (2223); it must be free
+#   --needs         capabilities (lib/capabilities.tsv) the box must declare: bin/gate-vm.sh's boot
+#                   refuses one lacking any, naming them, before QEMU starts (GATE_NEEDS)
 #
 #   out:  <evidence>/steps.tsv (step, result, seconds, note; every step, always, in the order
 #         preflight plugin build-base build-layer varstore boot versions health reach host-uuid
-#         restart-1..N shutdown; a step the release has nothing for is n/a, its note saying why),
+#         restart-1..N shutdown; a step the release has nothing for is n/a, its note saying why;
+#         one known when it found only what the box does not promise, its note saying what),
+#         <evidence>/capabilities.txt (the box's),
 #         <evidence>/<step>.log, <evidence>/summary.md (bin/gate-summary.sh); on any
 #         non-pass also screen.png, serial.log, guest/ (the guest's crash, hang, panic, spin and
 #         diag reports, named system-<name> or user-<user>-<name>) and system.log (its last 500
@@ -50,20 +55,25 @@
 #         -on-error=abort so that the failed build's QEMU and disk are still there to read; the
 #         gate stops that QEMU itself. Never an image, box, disk or DMG.
 #   exit: 0 pass, 1 a check ran and failed, 2 usage, 3 could not run the check (CI or the host);
-#         for both releases, 0 when both passed, 1 when either failed, 3 otherwise
+#         for every release, 0 when all passed, 1 when any failed, 3 otherwise
 #
 # THE RELEASES. The same steps and the same checks on both, but where 10.6 has nothing to check,
 # each said here and in docs/decisions/0014 ("The boot gate"):
 #   - no layer: 10.6 has no Aqua Transport layer yet (the parity design's G5), so build-layer is
 #     n/a, the gate boots the base box, and versions holds the boot stack to its pins but has no
 #     Aqua Transport pin to hold;
-#   - no reach: without that layer 10.6's system curl has no TLS the three hosts accept, so reach,
-#     which proves the layer's TLS, is n/a;
+#   - no outbound-tls: without that layer 10.6's system curl has no TLS the three hosts accept
+#     (MEASURED 2026-10-29), and its box does not declare outbound-tls, so a failing reach is known;
 #   - its own release: health wants 10.6.8 (10K549), the updates=security build, not 10.9.5
 #     (13F1911).
+# 10.14 is gated like 10.6, with no disc: its installer comes from Apple's catalogue. It has no
+# layer (build-layer n/a), health wants 10.14.6 (18G9323), and its box declares only ssh,
+# modern-ssh, sudo and security-updates, so its crash and .shutdownStall reports (QUEUE F46),
+# a failing reach and a failing host-uuid are known issues, not failures (docs/decisions/0050).
 # What bin/gate-vm.sh does differently for a 10.6 box (ssh-rsa, a bare shutdown) it reads from the
 # box itself, as it reads every box's CPU count; boot fails if the box is not the release the gate
-# built.
+# built. THE CAPABILITIES the box declares say which checks can fail it (has_capability, below;
+# docs/decisions/0050).
 #   env:  GATE_BUILD_TIMEOUT (seconds, each build; by default 7200 the base, 2700 the layer),
 #         GATE_FETCH_TIMEOUT (seconds, each of dev-install, a plugin install, the pin check;
 #         1200). GATE_SSH_TIMEOUT, GATE_RESTART_TIMEOUT, GATE_SHUTDOWN_TIMEOUT, GATE_CMD_TIMEOUT
@@ -139,9 +149,9 @@ MANAGED='vm varstore base box-base layer box-layer plugins plugin-build packer-c
 
 usage() {
     cat <<'EOF'
-usage: gate.sh [--release both|10.9|10.6] [--installer FILE] [--accel kvm|hvf|nvmm]
+usage: gate.sh [--release all|10.9|10.6|10.14] [--installer FILE] [--accel kvm|hvf|nvmm]
                [--work-dir DIR] [--evidence-dir DIR] [--restarts N] [--packer-cache DIR]
-               [--ssh-port P]
+               [--ssh-port P] [--needs CAPABILITY,...]
 EOF
 }
 usage_error() {
@@ -156,7 +166,7 @@ inside() {
     return 1
 }
 
-release=both
+release=all
 installer=
 accel=kvm
 work=
@@ -164,10 +174,11 @@ ev=
 restarts=10
 cache=
 port=2223
+needs=
 while [ "$#" -gt 0 ]; do
     case $1 in
         -h|--help) usage; exit 0 ;;
-        --release|--installer|--accel|--work-dir|--evidence-dir|--restarts|--packer-cache|--ssh-port)
+        --release|--installer|--accel|--work-dir|--evidence-dir|--restarts|--packer-cache|--ssh-port|--needs)
             [ "$#" -ge 2 ] || usage_error "$1 needs a value"
             case $1 in
                 --release) release=$2 ;;
@@ -178,16 +189,25 @@ while [ "$#" -gt 0 ]; do
                 --restarts) restarts=$2 ;;
                 --packer-cache) cache=$2 ;;
                 --ssh-port) port=$2 ;;
+                --needs) needs=$2 ;;
             esac
             shift 2 ;;
         *) usage_error "unknown argument: $1" ;;
     esac
 done
-[ "$release" = both ] || known_release "$release" || usage_error "--release wants both, $(releases_said) (got $release)"
-if [ "$release" = both ] && [ -z "$installer" ]; then
-    usage_error "a plain gate.sh gates both releases, 10.9 then 10.6, and 10.6 needs your own retail 10.6 install disc: pass --installer <disc image>, or gate one release on purpose with --release 10.9 or --release 10.6 --installer <disc image>"
+set -f  # names, never globs
+for c in $(printf '%s\n' "$needs" | tr ',' ' '); do
+    known_capability "$c" || usage_error "--needs names capability '$c'; the gate knows $(capabilities_said)"
+done
+set +f
+# bin/gate-vm.sh boot refuses a box lacking one, before QEMU starts (docs/decisions/0050)
+[ -z "$needs" ] || export GATE_NEEDS="$needs"
+[ "$release" != both ] || usage_error "--release both is --release all now: $(printf '%s' "$GUEST_MACOSX_RELEASES" | sed -e 's/ \([^ ]*\)$/ and \1/' -e 's/ \([^ ]*\) and/, \1 and/')"
+[ "$release" = all ] || known_release "$release" || usage_error "--release wants all, $(releases_said) (got $release)"
+if [ "$release" = all ] && [ -z "$installer" ]; then
+    usage_error "a plain gate.sh gates every release, 10.9, 10.6 then 10.14, and 10.6 needs your own retail 10.6 install disc: pass --installer <disc image>, or gate one release on purpose with --release 10.9, --release 10.14 or --release 10.6 --installer <disc image>"
 fi
-if [ "$release" != 10.9 ]; then
+if [ "$release" = all ] || [ "$release" = 10.6 ]; then
     [ -n "$installer" ] || usage_error "--release 10.6 needs --installer, your own retail 10.6 install disc image"
     if [ ! -f "$installer" ] || [ ! -r "$installer" ]; then
         usage_error "--installer $installer is not a readable file"
@@ -196,7 +216,7 @@ if [ "$release" != 10.9 ]; then
     # below that the disc is outside the work dir must see where it really is
     installer=$(real_path "$installer") || usage_error "--installer $installer: cannot follow its symlinks"
 else
-    [ -z "$installer" ] || usage_error "--installer is for 10.6: not for --release 10.9"
+    [ -z "$installer" ] || usage_error "--installer is for 10.6: not for --release $release"
 fi
 case $accel in kvm|hvf|nvmm) ;; *) usage_error "--accel wants kvm, hvf or nvmm (got $accel)" ;; esac
 case $restarts in ''|*[!0-9]*|0*) usage_error "--restarts wants a whole number of at least 1 (got $restarts)" ;; esac
@@ -289,7 +309,7 @@ if inside "$cache" "$ev" || inside "$ev" "$cache"; then
 fi
 : > "$work/$SENTINEL"
 
-# --- both releases: this script once per release, one after the other ---
+# --- every release: this script once per release, one after the other ---
 
 # shellcheck disable=SC2317,SC2329  # a trap
 both_stop() {
@@ -343,7 +363,7 @@ run_both() {
         args=(--release "$r" --work-dir "$work" --evidence-dir "$ev/$r" --accel "$accel"
               --restarts "$restarts" --ssh-port "$port")
         [ "$cache_fresh" = true ] || args+=(--packer-cache "$cache")
-        [ "$r" = 10.9 ] || args+=(--installer "$installer")
+        [ "$r" != 10.6 ] || args+=(--installer "$installer")
         log "gating Mac OS X $r (evidence: $ev/$r)"
         "$GUEST_MACOSX_REPO_ROOT/bin/gate.sh" "${args[@]}" &
         # the test seam: a signal in the window between the start and the line below
@@ -365,7 +385,7 @@ run_both() {
         sep="; "
     done
     if [ "$all" -eq 0 ]; then
-        verdict="Passed: both releases -- $verdict"
+        verdict="Passed: every release -- $verdict"
         rc=0
     else
         verdict="Not passed: $verdict"
@@ -388,7 +408,7 @@ run_both() {
     return "$rc"
 }
 
-if [ "$release" = both ]; then
+if [ "$release" = all ]; then
     rc=0
     run_both || rc=$?
     exit "$rc"
@@ -409,16 +429,17 @@ export GATE_ACCEL="$accel" GATE_SSH_PORT="$port"
 case $release in
     10.9) BASE_TEMPLATE=mavericks; BOOT_BOX=$work/box-layer; WANT_OS=10.9.5; WANT_BUILD=13F1911 ;;
     10.6) BASE_TEMPLATE=snowleopard; BOOT_BOX=$work/box-base; WANT_OS=10.6.8; WANT_BUILD=10K549 ;;
+    # Security Update 2021-005 (templates/mojave/verify.sh; MEASURED 2026-11-30, the first box)
+    10.14) BASE_TEMPLATE=mojave; BOOT_BOX=$work/box-base; WANT_OS=10.14.6; WANT_BUILD=18G9323 ;;
 esac
 
 # not_applicable <step>: the reason this release has nothing for the step to check, on stdout; or
-# status 1, it applies. 10.9 has none; 10.6 these two alone (gate-summary.sh refuses n/a on any
-# other step).
+# status 1, it applies. 10.9 has none; 10.6 build-layer alone (gate-summary.sh refuses n/a on any
+# other step but reach, which was one in a 10.6 run from before capabilities).
 not_applicable() {
-    [ "$release" = 10.6 ] || return 1
-    case $1 in
-        build-layer) echo "10.6 has no Aqua Transport layer yet (G5): the gate boots the base box" ;;
-        reach) echo "10.6 has no TLS layer yet (G5): its curl, on OpenSSL 0.9.8, fails all three hosts with a TLS protocol-version alert (MEASURED 2026-10-29)" ;;
+    case $release:$1 in
+        10.6:build-layer) echo "10.6 has no Aqua Transport layer yet (G5): the gate boots the base box" ;;
+        10.14:build-layer) echo "10.14 has no Aqua Transport layer: the gate boots the base box" ;;
         *) return 1 ;;
     esac
 }
@@ -455,8 +476,8 @@ exp_aquatransport=''
 # --- steps.tsv: the file is the state, so a trap never sees a half-updated counter ---
 
 rows_written() { awk 'END { print NR }' "$tsv"; }
-# outcome_now: the first result written so far that is neither pass nor n/a, or pass
-outcome_now() { awk -F'\t' '$2 != "pass" && $2 != "n/a" { print $2; f = 1; exit } END { if (!f) print "pass" }' "$tsv"; }
+# outcome_now: the first result written so far that is not pass, n/a or known, or pass
+outcome_now() { awk -F'\t' '$2 != "pass" && $2 != "n/a" && $2 != "known" { print $2; f = 1; exit } END { if (!f) print "pass" }' "$tsv"; }
 
 write_row() { # <step> <result> <seconds> <note>
     local n
@@ -978,6 +999,13 @@ step_boot() {
         note="the box $BOOT_BOX is Mac OS X ${got:-(no release)} by its Vagrantfile; the gate built $release"
         return 1
     fi
+    # and the capabilities it keeps, which the checks below hold it to (docs/decisions/0050)
+    CAPABILITIES=$(cat "$state/capabilities" 2>/dev/null || true)
+    if [ -z "$CAPABILITIES" ]; then
+        note="bin/gate-vm.sh recorded no capabilities for the box $BOOT_BOX"
+        return 3
+    fi
+    printf '%s\n' "$CAPABILITIES" > "$ev/capabilities.txt"
     rc=0
     run_child "$VM" ssh "$state" mkdir -p "$GUEST_DIR" || rc=$?
     for f in guest-checks.sh crash-allowlist.tsv; do
@@ -1005,8 +1033,10 @@ run_check() {
     run_child "$VM" ssh "$state" sh "$GUEST_DIR/guest-checks.sh" "$name" "$@" > "$out" 2>&1 || rc=$?
     cat "$out"
     first=$(sed -n 's/^FAIL //p' "$out" | head -n 1)
+    check_known=$(sed -n 's/^known //p' "$out" | head -n 1)
     rm -f "$out"
     check_note=
+    check_rc=$rc
     case $rc in
         0) return 0 ;;
         1) check_note=${first:-guest-checks.sh $name failed without saying why} ;;
@@ -1018,14 +1048,77 @@ run_check() {
     return 1
 }
 
+# THE CAPABILITIES the box keeps (its Vagrantfile's line, through bin/gate-vm.sh's boot): each
+# check below proves one, and a box that does not declare it is not held to it. Its failure is
+# then `known`, kept and listed, never a fail; the floor (hang, panic, spin and diag reports,
+# launchd's crash sample, a guest that does not come back) holds every box (docs/decisions/0050).
+CAPABILITIES=      # the box's: has_capability (lib/common.sh) reads it
+
+# check_capability <check>: the capability a check proves, or nothing for the floor's.
+check_capability() {
+    case $1 in
+        reach) echo outbound-tls ;;
+        host-uuid) echo distinct-identity ;;
+    esac
+}
+
+# health_kinds: REPORT_KINDS, each one the box does not promise to be free of written known:<kind>.
+health_kinds() {
+    local k out=''
+    for k in $REPORT_KINDS; do
+        case $k in
+            crash) has_capability quiet-diagnostics || k=known:$k ;;
+            shutdownStall) has_capability prompt-shutdown || k=known:$k ;;
+        esac
+        out="$out${out:+ }$k"
+    done
+    printf '%s\n' "$out"
+}
+
+# judge <check> <rc>: run_check's status, judged by the box's capabilities: 4 (known) for a check
+# that ran and said FAIL (guest-checks.sh's own 1, never a lost guest or a timeout: the floor)
+# proving a capability the box does not declare, or a pass with known reports not listed before;
+# with check_note saying so.
+known_seen=        # the known reports listed so far, ", " between: each is listed once
+judge() {
+    local cap name new='' rest
+    cap=$(check_capability "$1")
+    if [ "$2" -eq 1 ] && [ "$check_rc" -eq 1 ] && [ -n "$cap" ] && ! has_capability "$cap"; then
+        check_note="known: $check_note"
+        return 4
+    fi
+    if [ "$2" -eq 0 ] && [ -n "$check_known" ]; then
+        # "reports: a, b": the reports stay in the guest, so a later health finds them again
+        rest=${check_known#reports: }
+        while [ -n "$rest" ]; do
+            name=${rest%%, *}
+            if [ "$name" != "$rest" ]; then rest=${rest#*, }; else rest=; fi
+            case ", $known_seen, " in *", $name, "*) continue ;; esac
+            known_seen="$known_seen${known_seen:+, }$name"
+            new="$new${new:+, }$name"
+        done
+        [ -n "$new" ] || return 0
+        check_note="known reports: $new"
+        return 4
+    fi
+    return "$2"
+}
+
 check_args() { # <check>: the arguments guest-checks.sh takes for it
-    # shellcheck disable=SC2206  # REPORT_KINDS is words
+    # shellcheck disable=SC2206,SC2207  # REPORT_KINDS and health_kinds are words
     case $1 in
         versions)
             CHECK_ARGS=("$exp_opencore" "$exp_lilu" "$exp_virtualsmc")
-            # no layer on 10.6 yet, so no Aqua Transport to hold to its pin
-            [ "$release" = 10.6 ] || CHECK_ARGS+=("$exp_aquatransport") ;;
-        health) CHECK_ARGS=("$GUEST_DIR/crash-allowlist.tsv" "$WANT_OS" "$WANT_BUILD" $REPORT_KINDS) ;;
+            # 10.14's SMC is QEMU's: its OpenCore loads neither kext, so both are held absent
+            # (docs/decisions/0048)
+            [ "$release" != 10.14 ] || CHECK_ARGS=("$exp_opencore" absent absent)
+            # no layer on 10.6 or 10.14, so no Aqua Transport to hold to its pin
+            [ "$release" != 10.9 ] || CHECK_ARGS+=("$exp_aquatransport") ;;
+        health)
+            CHECK_ARGS=("$GUEST_DIR/crash-allowlist.tsv" "$WANT_OS" "$WANT_BUILD")
+            # 10.14 as installed, SIP on, and in Apple's default appearance, which the box keeps
+            [ "$release" != 10.14 ] || CHECK_ARGS+=(sip:enabled appearance:Light)
+            CHECK_ARGS+=($(health_kinds)) ;;
         reach|host-uuid) CHECK_ARGS=() ;;
     esac
 }
@@ -1034,12 +1127,13 @@ step_check() {
     local rc=0
     check_args "$1"
     run_check "$1" ${CHECK_ARGS[@]+"${CHECK_ARGS[@]}"} || rc=$?
+    judge "$1" "$rc" || rc=$?
     note=$check_note
     return "$rc"
 }
 
 step_restart() {
-    local k=$1 log=$ev/restart-$1.log rc=0 c r worst=0 failed='' first=''
+    local k=$1 log=$ev/restart-$1.log rc=0 c r worst=0 failed='' first='' known='' kfirst=''
     run_child "$VM" restart "$state" || rc=$?
     case $rc in
         0) ;;
@@ -1054,12 +1148,22 @@ step_restart() {
         r=0
         check_args "$c"
         run_check "$c" ${CHECK_ARGS[@]+"${CHECK_ARGS[@]}"} || r=$?
+        judge "$c" "$r" || r=$?
         [ "$r" -ne 0 ] || continue
+        if [ "$r" -eq 4 ]; then
+            known="$known${known:+, }$c"
+            [ -n "$kfirst" ] || kfirst=$check_note
+            continue
+        fi
         failed="$failed${failed:+, }$c"
         [ -n "$first" ] || first="$c: $check_note"
         if [ "$r" -eq 1 ]; then worst=1; elif [ "$worst" -eq 0 ]; then worst=3; fi
     done
-    [ -n "$failed" ] || return 0
+    if [ -z "$failed" ]; then
+        [ -n "$known" ] || return 0
+        note="restart $k of $restarts: $known known -- $kfirst"
+        return 4
+    fi
     case $failed in
         *,*) note="restart $k of $restarts: $failed failed -- $first" ;;
         # one check failed: name it once, then its first FAIL line
@@ -1246,8 +1350,12 @@ for s in "${STEPS[@]}"; do
     case $rc in
         0) result=pass ;;
         1) result=fail ;;
+        4) result=known ;;
         *) result=infra; note=${note:-the step stopped with status $rc} ;;
     esac
+    # what a known step found is kept now, while the guest runs: a passing run's guest is off at
+    # the end, when a failing run's evidence is taken
+    [ "$result" != known ] || collect_guest_evidence >> "$ev/evidence.log" 2>&1 || true
     write_row "$s" "$result" $((SECONDS - started)) "$note"
     current=
     log "$s: $result${note:+ -- $note} ($((SECONDS - started))s)"

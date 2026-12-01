@@ -50,6 +50,18 @@ case "$1" in
     -buildVersion) echo "${STUB_BUILD:-13F1911}" ;;
 esac
 STUB
+    cat > "$STUBS/csrutil" <<'STUB'
+#!/bin/sh
+[ "$1" = status ] || exit 1
+echo "System Integrity Protection status: ${STUB_SIP:-enabled}."
+STUB
+    cat > "$STUBS/defaults" <<'STUB'
+#!/bin/sh
+# defaults read -g AppleInterfaceStyle: Dark, or no such key (Light)
+[ "$*" = "read -g AppleInterfaceStyle" ] || exit 1
+[ -n "${STUB_STYLE:-}" ] || { echo "The domain/default pair of (kCFPreferencesAnyApplication, AppleInterfaceStyle) does not exist" >&2; exit 1; }
+echo "$STUB_STYLE"
+STUB
     cat > "$STUBS/sysctl" <<'STUB'
 #!/bin/sh
 echo "${STUB_BOOTTIME:-}"
@@ -185,11 +197,24 @@ ok aquatransport" ]
     [ "$output" = "ok opencore
 ok lilu
 ok virtualsmc
-n/a aquatransport: no pin given (10.6 has no Aqua Transport layer yet)" ]
+n/a aquatransport: no pin given (this release has no Aqua Transport layer)" ]
     # the boot stack is held as tightly as on 10.9
     STUB_LILU=1.7.1 run sh "$SCRIPT" versions 1.0.7 1.7.2 1.3.7
     [ "$status" -eq 1 ]
     [[ "$output" == *"FAIL lilu: the guest runs 1.7.1, the checkout pins 1.7.2"* ]] || false
+}
+
+@test "versions with absent for a kext (10.14: QEMU's SMC, no Lilu or VirtualSMC) wants it not loaded" {
+    STUB_LILU='' STUB_VSMC='' STUB_AQUA='' run sh "$SCRIPT" versions 1.0.7 absent absent
+    [ "$status" -eq 0 ]
+    [ "$output" = "ok opencore
+ok lilu: not loaded, as this release wants
+ok virtualsmc: not loaded, as this release wants
+n/a aquatransport: no pin given (this release has no Aqua Transport layer)" ]
+    # loaded where the release wants it absent is a fail, naming what loaded
+    STUB_VSMC='' STUB_AQUA='' run sh "$SCRIPT" versions 1.0.7 absent absent
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL lilu: as.vit9696.Lilu 1.7.2 is loaded, and this release wants it absent"* ]] || false
 }
 
 @test "health passes on a clean guest" {
@@ -545,4 +570,79 @@ ERROR35='configd[13]: _CFGetHostUUIDString: unable to determine UUID for host. E
       sl_boot 1792253468 09:11:08; } > "$SYSLOG"
     run sh "$SCRIPT" host-uuid
     [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+# A kind written known:<kind> is one the box does not promise to be free of (docs/decisions/0050):
+# its reports are kept and listed, and never fail health.
+@test "health: a known: kind's reports are listed as known, and do not fail" {
+    report 'diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall'
+    report 'configd_2026-10-12-101500_host.crash'
+    run sh "$SCRIPT" health "$ALLOW" $WANT crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL reports: configd_2026-10-12-101500_host.crash"* ]] || false
+    [ "$(printf '%s\n' "$output" | grep '^FAIL reports: ')" = "FAIL reports: configd_2026-10-12-101500_host.crash" ]
+    [[ "$output" == *"known reports: diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall"* ]] || false
+    run sh "$SCRIPT" health "$ALLOW" $WANT known:crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok reports"* ]] || false
+    [[ "$output" == *"known reports: configd_2026-10-12-101500_host.crash, diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall"* ]] || { echo "$output"; false; }
+}
+
+@test "health: an allowlisted report of a known: kind is not even listed" {
+    report 'configd_2026-10-12-101500_host.crash'
+    printf 'configd\tcrash\treason\n' >> "$ALLOW"
+    run sh "$SCRIPT" health "$ALLOW" $WANT known:crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"known reports"* ]] || false
+}
+
+@test "health: a panic fails, and launchd's crash sample, whatever else is known" {
+    report 'Kernel_2026-10-12-101600_host.panic'
+    run sh "$SCRIPT" health "$ALLOW" $WANT known:crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL reports: Kernel_2026-10-12-101600_host.panic"* ]] || false
+    rm "$GUEST_MACOSX_GATE_ROOT/Library/Logs/DiagnosticReports/Kernel_2026-10-12-101600_host.panic"
+    : > "$GUEST_MACOSX_GATE_ROOT/var/log/launchd-pid1.crash"
+    run sh "$SCRIPT" health "$ALLOW" $WANT known:crash hang panic spin diag known:shutdownStall
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"launchd-pid1.crash"* ]] || false
+}
+
+@test "health: only crash and shutdownStall can be known: the floor's kinds, or a kind nobody judges, are a usage error" {
+    for k in known:panic known:hang known:spin known:diag known:newkind known:; do
+        run sh "$SCRIPT" health "$ALLOW" $WANT crash hang panic spin diag "$k"
+        [ "$status" -eq 2 ] || { echo "$k: $output"; false; }
+    done
+}
+
+@test "health on 10.14 holds SIP and the appearance to what the gate asks: enabled, Light" {
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 sip:enabled appearance:Light $KINDS
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"ok sip"* ]] || false
+    [[ "$output" == *"ok appearance"* ]] || false
+}
+
+@test "health on 10.14 fails SIP off, or a custom configuration, saying what csrutil said" {
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 STUB_SIP=disabled run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 sip:enabled $KINDS
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL sip: csrutil says 'System Integrity Protection status: disabled.', want enabled"* ]] || false
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 STUB_SIP="enabled (Custom Configuration)" run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 sip:enabled $KINDS
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL sip:"* ]] || false
+}
+
+@test "health on 10.14 fails an appearance other than the one asked for; no key is Light" {
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 STUB_STYLE=Dark run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 appearance:Light $KINDS
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL appearance: the guest is Dark, want Light"* ]] || false
+    STUB_OS=10.14.6 STUB_BUILD=18G9323 run sh "$SCRIPT" health "$ALLOW" 10.14.6 18G9323 appearance:Dark $KINDS
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL appearance: the guest is Light, want Dark"* ]] || false
+}
+
+@test "health asks nothing of SIP or the appearance unless told to (10.9, 10.6)" {
+    STUB_SIP=disabled STUB_STYLE=Dark run sh "$SCRIPT" health "$ALLOW" $WANT $KINDS
+    [ "$status" -eq 0 ]
+    [[ "$output" != *sip* ]] || false
+    [[ "$output" != *appearance* ]] || false
 }

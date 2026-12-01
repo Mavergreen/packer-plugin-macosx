@@ -200,3 +200,53 @@ func TestADistributionThatIsNotOneIsRefused(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// mojaveInstaller is catalogue product 061-26589 (10.14.6, 18G103): every
+// file its English distribution names, then the distribution. MEASURED
+// 2026-11-29: `installer -pkg 061-26589.English.dist` fails without
+// RecoveryHDMetaDmg.pkg, and with every one of these it assembles
+// "Install macOS Mojave.app" with no network.
+var mojaveInstaller = []string{
+	"apple-mojave-installassistantauto", "apple-mojave-installesddmg", "apple-mojave-installesddmg-chunklist",
+	"apple-mojave-recoveryhdmetadmg", "apple-mojave-basesystem-dmg", "apple-mojave-basesystem-chunklist",
+	"apple-mojave-applediagnostics-dmg", "apple-mojave-applediagnostics-chunklist", "apple-mojave-installinfo",
+	"apple-mojave-osinstall-mpkg", "apple-mojave-majorosinfo", "apple-mojave-dist",
+}
+
+func TestMojaveSelections(t *testing.T) {
+	sec, err := UpdateNamesFor("mojave", "security")
+	if err != nil || !slices.Equal(sec, []string{"apple-secupd-2021-005-mojave"}) {
+		t.Fatalf("security = %v, %v", sec, err)
+	}
+	none, err := UpdateNamesFor("mojave", "none")
+	if err != nil || len(none) != 0 {
+		t.Fatalf("none = %v, %v", none, err)
+	}
+	_, err = UpdateNamesFor("mojave", "all")
+	if err == nil || err.Error() != `unknown updates selection "all": choose one of none, security` {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestMojaveInstallerNames(t *testing.T) {
+	if got := MojaveInstallerNames(); !slices.Equal(got, mojaveInstaller) {
+		t.Fatalf("MojaveInstallerNames() = %v, want %v", got, mojaveInstaller)
+	}
+}
+
+func TestEveryMojaveSourceIsPinnedWithARealChecksum(t *testing.T) {
+	reg, err := pins.Embedded()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range append(append([]string(nil), mojaveInstaller...), "apple-secupd-2021-005-mojave") {
+		s, err := reg.Lookup(n)
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if s.SHA256 == "TOFU" || len(s.SHA256) != 64 {
+			t.Errorf("%s: sha256 %q", n, s.SHA256)
+		}
+	}
+}

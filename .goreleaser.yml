@@ -145,6 +145,20 @@ archives:
       - src: bin/gate-build-evidence.sh
         dst: templates/snowleopard/gate-build-evidence.sh
 
+  - id: template-mojave
+    meta: true
+    formats: [zip]
+    name_template: "packer-plugin-macosx_v{{ .Version }}_mojave_template"
+    files:
+      - src: templates/mojave/box.Vagrantfile.pkrtpl
+      - src: templates/mojave/firstboot-wait.sh
+      - src: templates/mojave/mojave.pkr.hcl
+      - src: templates/mojave/vagrant-standard-insecure-first-boot-only.key.rsa
+      - src: templates/mojave/variables.pkr.hcl
+      - src: templates/mojave/verify.sh
+      - src: bin/gate-build-evidence.sh
+        dst: templates/mojave/gate-build-evidence.sh
+
   # The Aqua Transport layer over the Mavericks base box. Its DMG is never
   # in it: the template's data source fetches that at build time.
   - id: template-mavericks-aquatransport
@@ -153,6 +167,7 @@ archives:
     name_template: "packer-plugin-macosx_v{{ .Version }}_mavericks-aquatransport_template"
     files:
       - src: templates/mavericks-aquatransport/aquatransport.pkr.hcl
+      - src: templates/mavericks-aquatransport/box-vagrantfile.sh
       - src: templates/mavericks-aquatransport/install.sh
       - src: templates/mavericks-aquatransport/mavericks-aquatransport.pkr.hcl
       - src: templates/mavericks-aquatransport/vagrant-standard-insecure-first-boot-only.key.rsa

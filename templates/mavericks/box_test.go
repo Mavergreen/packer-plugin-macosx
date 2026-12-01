@@ -727,6 +727,16 @@ func TestEachVagrantMachineHasItsOwnHostUUID(t *testing.T) {
 	templatetest.CheckMachineIdentity(t, osName, nil)
 }
 
+// TestBoxVagrantfileDeclaresItsCapabilities: the promises this box keeps,
+// on the one line bin/gate-vm.sh reads (docs/decisions/0050); without
+// updates, no security-updates.
+func TestBoxVagrantfileDeclaresItsCapabilities(t *testing.T) {
+	templatetest.CheckBoxCapabilities(t, osName, nil, []string{"ssh", "modern-ssh", "sudo", "security-updates", "quiet-diagnostics", "prompt-shutdown", "distinct-identity"})
+	// updates = "all" carries the security update too
+	templatetest.CheckBoxCapabilities(t, osName, map[string]cty.Value{"updates": cty.StringVal("all")}, []string{"ssh", "modern-ssh", "sudo", "security-updates", "quiet-diagnostics", "prompt-shutdown", "distinct-identity"})
+	templatetest.CheckBoxCapabilities(t, osName, map[string]cty.Value{"updates": cty.StringVal("none")}, []string{"ssh", "modern-ssh", "sudo", "quiet-diagnostics", "prompt-shutdown", "distinct-identity"})
+}
+
 // TestBoxVagrantfileNamesItsRelease: the box says it is 10.9, on the one line
 // bin/gate-vm.sh reads to log in and shut down as 10.9 needs.
 func TestBoxVagrantfileNamesItsRelease(t *testing.T) {

@@ -137,6 +137,19 @@ VMware blocks; `measuredBoxVagrantfile` carries them, and with them unset
 the run is the one measured here: daemonized, `-display none`, the same
 `-cpu` lines. No box has been booted since.
 
+### 10.14, end to end
+
+MEASURED 2026-11-30 on minty (i7, KVM, QEMU 8.2.2). A cold build of
+`templates/mojave/` from the checkout took **42m07s**, exit 0. It ran
+unattended, offline after the fetch (`restrict=on`), and `verify.sh`
+passed: 10.14.6 (18G9323), sudo, the shutdown helper, the box's SSH
+keys, `updates = security`, keyboard type 40 and SIP enabled. The box was
+8.54 GB. The boot gate, `bin/gate.sh --release 10.14`, booted the box on
+its own machine and passed every step that applies, with 10 restarts.
+Its known issues were crash reports (`apsd`, `mds`, `systemstats`),
+`reach` failing on DNS and 4 shutdown stalls (`docs/decisions/0047`).
+On AMD, in CI, it passed the same way.
+
 ## The hosts
 
 ### `pet-power-plant`: Mac mini 2018, Linux Mint 22.3, primary

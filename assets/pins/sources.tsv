@@ -138,3 +138,32 @@ apple-secupd-2013-004-snowleopard	http://swcdn.apple.com/content/downloads/59/44
 # owner's ruling, 2026-11-23). The plugin itself never downloads a disc
 # for anyone: it still takes the user's own (docs/decisions/0014).
 snowleopard-disc-10A432	https://archive.org/download/macosx-snowleopard-archive/Mac%20OS%20X%20Install%20DVD%2010.6.0.dmg	4f1ae6edd30eabbd8becc1227414d45098741d6b477a6d44cff3d1b244c4a346
+
+# macOS Mojave 10.14.6 (build 18G103), the full installer: catalogue
+# product 061-26589 (posted 2019-10-14) of Apple's 10.14 merged catalogue,
+# index-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog.
+# The catalogue's other InstallESDDmg products are 10.13, 10.14.4-10.14.5 or
+# 10.15. Every file its English distribution names, then the distribution:
+# MEASURED 2026-11-29, `installer -pkg 061-26589.English.dist` in a 10.14.6
+# recovery assembles "Install macOS Mojave.app" from these with no network,
+# and fails without RecoveryHDMetaDmg.pkg. Fetched on the user's machine,
+# never republished, never by softwareupdate.
+apple-mojave-installassistantauto	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/InstallAssistantAuto.pkg	59a18d4e71cb21280954406b940d61ce3b5f67d1bfbf83f215ac1d761b17af32
+apple-mojave-installesddmg	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/InstallESDDmg.pkg	defd3e8fdaaed4b816ebdd7fdd92ebc44f12410a0deeb93e34486c3d7390ffb7
+apple-mojave-installesddmg-chunklist	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/InstallESDDmg.chunklist	33bdb07335f7545b4899deb7024ccd938b7dcef19a749faf07621fbd46002369
+apple-mojave-recoveryhdmetadmg	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/RecoveryHDMetaDmg.pkg	fee67d1a4423998ae1929095d3e83e405a00830e415b32426f2c24192b21c2cb
+apple-mojave-basesystem-dmg	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/BaseSystem.dmg	c1bb8a816a9ecd916e824c975368a3921f4bcbc9469aa63e9c9fe10a783931ad
+apple-mojave-basesystem-chunklist	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/BaseSystem.chunklist	15257b761187499cfb5a8ca978e686d1304f94ccfa85fee47aa41cb0481fd94c
+apple-mojave-applediagnostics-dmg	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/AppleDiagnostics.dmg	29a232cc6c80bcfb7f1a299204b029bc77d55996f7c1326b73afe2e0b90f328f
+apple-mojave-applediagnostics-chunklist	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/AppleDiagnostics.chunklist	23cbf4210380c6ddcbc6bdb2791d2720dc03762da74adce87c161bac0b8bd0c8
+apple-mojave-installinfo	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/InstallInfo.plist	b6bc4a6a1d9a715f1920a0ea4ad80fe2a8bee70f4afd24b689c3014cb9ccbd9b
+apple-mojave-osinstall-mpkg	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/OSInstall.mpkg	bd772cf2994a718e8bd7dcd9bb5e63cfe4437446f1b464497831d1acf6284019
+apple-mojave-majorosinfo	http://swcdn.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/MajorOSInfo.pkg	8816b8c8ba026447bc2d5f03986e7991485af3b37527c574834cf82adc4104d4
+apple-mojave-dist	https://swdist.apple.com/content/downloads/17/32/061-26589-A_8GJTCGY9PC/25fhcu905eta7wau7aoafu8rvdm7k1j4el/061-26589.English.dist	3244b850eae2c3e14bfed9fae1d2742bb6916f74636ec08e076695c92b60d49b
+#
+# Security Update 2021-005 Mojave (catalogue product 071-44390), the last
+# for 10.14: 18G103 becomes 18G9323. Only the OS package: MEASURED
+# 2026-11-29, `installer -pkg SecUpd2021-005Mojave.pkg -target /` on a
+# running 18G103 with no network, then a restart, gives 18G9323. The
+# product's firmware, recovery and bridge members do nothing in a VM.
+apple-secupd-2021-005-mojave	http://swcdn.apple.com/content/downloads/33/28/071-44390-A_IQ4DD9ZA9P/xzbo7vu5wumlpv5fx2ccb8gdg28tqtllz0/SecUpd2021-005Mojave.pkg	76833adbcd3bb3965f6ec55028785cc2badae6f4eac860f594c47c620fc837c2

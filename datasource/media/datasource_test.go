@@ -185,6 +185,24 @@ func newWorld(t *testing.T) *world {
 	if serr != nil {
 		t.Fatal(serr)
 	}
+	moNames, merr := fetch.UpdateNamesFor("mojave", "security")
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	slNames = append(slNames, moNames...)
+	// 10.14's installer files are looked up, never fetched, by the media:
+	// their real names and checksums.
+	real, rerr := pins.Embedded()
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	for _, n := range fetch.MojaveInstallerNames() {
+		src, err := real.Lookup(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, n+"\t"+src.URL+"\t"+src.SHA256)
+	}
 	for i, n := range append(append([]string(nil), updateNames...), slNames...) {
 		b := []byte("xar!" + n)
 		path := fmt.Sprintf("/apple/Update%d-%s.pkg", i+1, n)
@@ -210,13 +228,13 @@ func newWorld(t *testing.T) *world {
 	w.mb = &fakeMedia{t: t}
 	saved := []any{hostCheck, loadRegistry, openSSHReleases, buildPayload, newMediaBuilder}
 	t.Cleanup(func() {
-		hostCheck = saved[0].(func() error)
+		hostCheck = saved[0].(func(string) error)
 		loadRegistry = saved[1].(func() (*pins.Registry, error))
 		openSSHReleases = saved[2].(string)
 		buildPayload = saved[3].(func(context.Context, proc.Runner, payload.Config, string, func(string, ...any)) (string, error))
 		newMediaBuilder = saved[4].(func(config.Paths, time.Duration) (mediaBuilder, error))
 	})
-	hostCheck = func() error { return nil }
+	hostCheck = func(string) error { return nil }
 	loadRegistry = func() (*pins.Registry, error) { return reg, nil }
 	openSSHReleases = srv.URL + "/openssh"
 	buildPayload = func(_ context.Context, _ proc.Runner, c payload.Config, out string, _ func(string, ...any)) (string, error) {
@@ -266,6 +284,19 @@ type fakeMedia struct {
 	volume       string
 	release      string
 	digestOf     string
+	mojaveDir    string
+	mojaveWant   map[string]string
+	stage        string
+}
+
+func (f *fakeMedia) BuildMojave(ctx context.Context, dir string, want map[string]string, o media.Options) (string, error) {
+	f.mojaveDir, f.mojaveWant, f.release = dir, want, "mojave"
+	return f.Build(ctx, "", o)
+}
+
+func (f *fakeMedia) CreateStage(_ context.Context, path string) error {
+	f.stage = path
+	return os.WriteFile(path, []byte("an empty HFS+ volume"), 0o644)
 }
 
 func (f *fakeMedia) BuildFromVolume(ctx context.Context, volume, release string, o media.Options) (string, error) {
@@ -586,7 +617,7 @@ func TestOpenSSHOffFetchesNoOpenSSH(t *testing.T) {
 
 func TestAFailingHostCheckStopsEverything(t *testing.T) {
 	w := newWorld(t)
-	hostCheck = func() error { return errors.New("kvm-device: /dev/kvm does not exist") }
+	hostCheck = func(string) error { return errors.New("kvm-device: /dev/kvm does not exist") }
 	newMediaBuilder = func(config.Paths, time.Duration) (mediaBuilder, error) {
 		t.Fatal("the media builder was made on a host that failed the check")
 		return nil, nil
@@ -917,5 +948,113 @@ func TestASnowLeopardGuestIsNamedForItsRelease(t *testing.T) {
 	}
 	if w.payloadCfg.Hostname != "snowleopard" {
 		t.Fatalf("hostname %q; want snowleopard", w.payloadCfg.Hostname)
+	}
+}
+
+// --- Mojave ---------------------------------------------------------------
+
+// moInstaller is mojave-installer's directory: <cache>/mojave-installer/<digest>/.
+func moInstaller(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "mojave-installer", "4567cdef")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "BaseSystem.dmg"), []byte("koly"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func moSettings(w *world, dir, updates string) Mojave {
+	return Mojave{Installer: dir, User: "vagrant", Updates: updates, PrivopsTimeout: 15 * time.Minute, CacheDir: w.cacheDir}
+}
+
+func TestMojaveMediaBuildsFromTheInstaller(t *testing.T) {
+	w := newWorld(t)
+	dir := moInstaller(t)
+	v, err := ExecuteMojave(moSettings(w, dir, "security"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.mb.mojaveDir != dir || w.mb.built.Injectables.Release != "mojave" {
+		t.Fatalf("BuildMojave(%q) for %q; want %q, mojave", w.mb.mojaveDir, w.mb.built.Injectables.Release, dir)
+	}
+	if len(w.mb.mojaveWant) != len(fetch.MojaveInstallerNames()) || w.mb.mojaveWant["BaseSystem.dmg"] == "" || w.mb.mojaveWant["061-26589.English.dist"] == "" {
+		t.Fatalf("want = %v; every installer file's pin, by Apple's name", w.mb.mojaveWant)
+	}
+	if c := w.payloadCfg; c.Release != "mojave" || c.Hostname != "mojave" || len(c.OpenSSHPkgs) != 0 || len(c.UpdatePkgs) != 1 {
+		t.Fatalf("payload %+v; want mojave's, named mojave, no OpenSSH, one update", c)
+	}
+	if len(w.mb.built.ExtraPkgs) != 1 || !strings.Contains(w.mb.built.ExtraPkgs[0], "secupd-2021-005-mojave") {
+		t.Fatalf("extras %v; want the security update", w.mb.built.ExtraPkgs)
+	}
+	p, stage := v.GetAttr("path").AsString(), v.GetAttr("stage_path").AsString()
+	if !strings.Contains(p, string(filepath.Separator)+"mojave-media"+string(filepath.Separator)) || filepath.Dir(stage) != filepath.Dir(p) {
+		t.Fatalf("path %s, stage_path %s; want both in one mojave-media entry", p, stage)
+	}
+	if _, err := os.Stat(stage); err != nil {
+		t.Fatal(err)
+	}
+	if w.sshReqs != 0 {
+		t.Fatalf("%d requests for OpenSSH; 10.14 keeps its own", w.sshReqs)
+	}
+}
+
+func TestMojaveMediaRefusesAMissingInstaller(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(t.TempDir(), "mojave-installer", "x")
+	if _, err := ExecuteMojave(moSettings(w, dir, "none")); err == nil || !strings.Contains(err.Error(), dir) {
+		t.Fatalf("err = %v; want the missing installer named", err)
+	}
+}
+
+func TestOnlyMojaveHasAStage(t *testing.T) {
+	w := newWorld(t)
+	v, err := ExecuteSnowLeopard(slSettings(w, slVolume(t), "none"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := v.GetAttr("stage_path").AsString(); s != "" {
+		t.Fatalf("10.6's stage_path = %q; want none", s)
+	}
+}
+
+func TestMojaveListingNamesItsReleaseAndInstaller(t *testing.T) {
+	reg, _ := pins.Embedded()
+	d := &Datasource{release: "mojave", config: Config{InstallESD: moInstaller(t), User: "vagrant", Updates: "none"}}
+	rows, err := d.listing(reg, payload.VagrantPublicKey(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"release\tmojave", "installer\t4567cdef"} {
+		if !slices.Contains(rows, want) {
+			t.Errorf("no %q in %v", want, rows)
+		}
+	}
+	hook := false
+	for _, r := range rows {
+		hook = hook || strings.HasPrefix(r, "autoinstall-mojave:autoinstall.sh\t")
+		if strings.HasPrefix(r, "autoinstall:") {
+			t.Errorf("10.14's listing names 10.9's hook %q", r)
+		}
+	}
+	if !hook {
+		t.Errorf("10.14's listing does not name its hook: %v", rows)
+	}
+}
+
+// TestTheHostCheckIsForTheRelease: the host check is asked about the
+// release being built, so a 10.14 build can refuse a host without POPCNT
+// while a 10.9 build on it goes ahead (internal/hostcheck).
+func TestTheHostCheckIsForTheRelease(t *testing.T) {
+	newWorld(t)
+	var asked []string
+	hostCheck = func(rel string) error { asked = append(asked, rel); return errors.New("stop here") }
+	for _, d := range []*Datasource{{}, {release: "snowleopard"}, {release: "mojave"}} {
+		d.Execute()
+	}
+	if want := []string{"mavericks", "snowleopard", "mojave"}; strings.Join(asked, " ") != strings.Join(want, " ") {
+		t.Fatalf("hostCheck asked about %v, want %v", asked, want)
 	}
 }

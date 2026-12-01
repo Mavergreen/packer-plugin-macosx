@@ -133,3 +133,20 @@ and nobody here has tried its mechanism as an OpenCore patch
 - **Expose the whole `PlatformInfo` block.** Six more settings with no
   evidence behind any of them, and a larger surface for a failure that is
   about the edit rather than about Apple's driver.
+
+## Amended 2026-11-30: 10.14's default is 10.9's
+
+`mojave-firmware` has its own table (`MojaveModels`,
+`internal/firmware/release.go`), with one entry: `iMac14,2`, VERIFIED.
+10.14.6's catalogue installer (18G103) installed with it offline and
+unattended on minty (i7, KVM, QEMU 8.2.2; MEASURED 2026-11-29). The
+installed system took Security Update 2021-005 to 18G9323 and booted
+again. 10.14 supports a late-2013 iMac, and its installer's
+distribution lists that board ID. No other model was tried.
+
+An open question for this table: 10.14's `displaypolicyd` waits about
+80-100 s after each boot for a GPU the VM does not have. A shutdown in
+that window stalls (QUEUE F46). One candidate fix is a 10.14 model whose
+GPU wait gives up at once. That would be a guest-parity deviation, with
+its own ADR. Until then, 10.14's box does not declare `prompt-shutdown`
+(`docs/decisions/0050`).

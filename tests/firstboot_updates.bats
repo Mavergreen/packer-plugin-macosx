@@ -182,7 +182,7 @@ case "$*" in
     "load $G/com.apple.kextd.plist" | "load -w $G/com.apple.kextd.plist")
         : > "$G/kextd-loaded"; exit 0 ;;
     "start com.apple.kextd" | "list com.apple.kextd") [ -e "$G/kextd-loaded" ]; exit ;;
-    "load -w $G/ssh.plist") echo "launchctl $*" >> "$CALLS"; exit 0 ;;
+    "load -w $G/ssh.plist" | "enable system/com.openssh.sshd") echo "launchctl $*" >> "$CALLS"; exit 0 ;;
 esac
 echo "stub launchctl refused: $*" >&2
 exit 99
@@ -1268,4 +1268,46 @@ mav_kernelcache() {
     mav 01-combo.pkg
     [ "$status" -eq 0 ]
     [ "$(grep '^kextcache' "$CALLS")" = "kextcache -update-volume /" ]
+}
+
+# --- 10.14: Security Update 2021-005, then a restart -----------------------
+#
+# 10.14.6's last security update asks for a restart and installs a kernel
+# (/System/Library/Kernels/kernel). Installed with `installer -pkg` on the
+# booted 18G103, kextd running, and restarted, it gave 18G9323 (MEASURED
+# 2026-11-29, docs/decisions/0049): 10.9's kextd hold is for 10.9's kextd,
+# and is not taken. The first boot ends in the restart, through the
+# shutdown helper, with Remote Login on only from the boot after it, by
+# launchd's own enable (10.14 has no 10.9 overrides file).
+
+# moj <updates...>: firstboot's 10.14 steps, as its main line runs them.
+moj() {
+    [ -e "$G/kernelcache" ] || mav_kernelcache 202601010000.00 202601010000.00 201601110000.00 202601010000.01
+    PKGS="$*" guest '
+        GUEST_MACOSX_FB_RELEASE=mojave
+        GUEST_MACOSX_FB_RESTART=0
+        install_updates
+        remote_login_on
+        restart_into_updates
+        echo "fell through" >&2
+        exit 3'
+}
+
+@test "10.14: an update that installs a kernel goes in with kextd running, as measured, and the first boot ends in a restart into it, Remote Login on only from then" {
+    update 01-combo.pkg restart
+    moj 01-combo.pkg
+    [ "$status" -eq 0 ]
+    [ "$(cat "$G/during")" = "left= current= kextd=loaded" ]
+    [ "$(grep -v '^kextcache' "$CALLS")" = "$(printf 'installer 01-combo.pkg\nlaunchctl enable system/com.openssh.sshd\nguest-macosx-shutdown -r')" ]
+    grep -q "kextd: left running for 01-combo.pkg on 10.14" "$G/guest-macosx-firstboot.log"
+    grep -q "remote login: on from the next boot, after the restart into the updates" "$G/guest-macosx-firstboot.log"
+    grep -q "restarting into the updated system: 01-combo.pkg asks for a restart" "$G/guest-macosx-firstboot.log"
+}
+
+@test "10.14, inert: no updates, Remote Login on now, no restart, and the log names 10.14.6's build" {
+    moj
+    [ "$status" -eq 3 ]
+    grep -q "updates: none requested; this image is stock 10.14.6 (18G103)" "$G/guest-macosx-firstboot.log"
+    grep -q "^launchctl load -w $G/ssh.plist$" "$CALLS"
+    ! grep -q "guest-macosx-shutdown" "$CALLS" || false
 }

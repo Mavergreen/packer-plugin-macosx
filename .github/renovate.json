@@ -87,6 +87,12 @@
   ],
   "packageRules": [
     {
+      "description": "One rule bumps the Packer CI sets up: the customManager above (depName hashicorp/packer), which holds ci.yml and gate-release.yml to one version and says why. Renovate's own github-actions manager also reads setup-packer's `with: version` (depName packer, type uses-with); left on, one Packer release opened two PRs on the same lines (#42, #43, 2026-11-30).",
+      "matchManagers": ["github-actions"],
+      "matchDepNames": ["packer"],
+      "enabled": false
+    },
+    {
       "description": "A boot-stack bump changes what every future guest boots, and every guest and box already built stops being what the repository would build, with nothing going red. pins-bot.yml fills its checksum, and gate boots a 10.6 guest and a 10.9 guest on it, each installed from its own media, and gate is a required check on main, so a green PR has booted both. It automerges on that, as the shared preset would; the rule stays to say why that is safe.",
       "matchDepNames": [
         "acidanthera/OpenCorePkg",

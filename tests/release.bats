@@ -750,9 +750,9 @@ print('ok')
     # The forms measured on 2026-09-27 (docs/test-hosts.md): the box is
     # added from the build's own output/, and a plain `vagrant up` would
     # pick whatever default provider is installed.
-    # (The first 130 lines: the quickstart sits after the Snow Leopard,
-    # Aqua Transport and Watch a build sections.)
-    run head -130 "$REPO/README.md"
+    # (The first 150 lines: the quickstart sits after the Aqua Transport,
+    # Snow Leopard, Mojave and Watch a build sections.)
+    run head -150 "$REPO/README.md"
     [[ "$output" == *"packer init"* ]] || false
     [[ "$output" == *"packer build"* ]] || false
     [[ "$output" == *"vagrant plugin install vagrant-qemu"* ]] || false

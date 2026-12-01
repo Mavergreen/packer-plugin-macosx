@@ -100,7 +100,7 @@ derived_mac() {
 }
 
 # The Mac OS X releases this project's boxes, gate and launchers know, spelled here alone.
-GUEST_MACOSX_RELEASES="10.9 10.6"
+GUEST_MACOSX_RELEASES="10.9 10.6 10.14"
 
 # known_release <r>: r is one of GUEST_MACOSX_RELEASES, exactly.
 known_release() {
@@ -109,9 +109,46 @@ known_release() {
     return 1
 }
 
-# releases_said: the releases, as a message names them ("10.9 or 10.6").
+# releases_said: the releases, as a message names them ("10.9, 10.6 or 10.14").
 releases_said() {
     printf '%s\n' "$GUEST_MACOSX_RELEASES" | sed -e 's/ \([^ ]*\)$/ or \1/' -e 's/ \([^ ]*\) or/, \1 or/g'
+}
+
+# has_capability <name>: CAPABILITIES, the box's (bin/gate-vm.sh's boot reads them), names it.
+has_capability() {
+    case " ${CAPABILITIES:-} " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# The capabilities a box can declare: lib/capabilities.tsv's names, in its order (docs/decisions/0050).
+capability_names() {
+    local name rest
+    while IFS=$'\t' read -r name rest; do
+        case $name in ''|'#'*) continue ;; esac
+        printf '%s\n' "$name"
+    done < "$(repo_root)/lib/capabilities.tsv"
+}
+
+# known_capability <c>: c is one of capability_names, exactly.
+known_capability() {
+    local all
+    case $1 in ''|*[!a-z0-9-]*) return 1 ;; esac
+    # No pipe into grep -q: under a caller's pipefail, its early exit would fail the reader.
+    all=$(capability_names)
+    case " $(printf '%s\n' "$all" | tr '\n' ' ')" in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# capabilities_said: the capabilities, as a message names them ("ssh, sudo or outbound-tls").
+capabilities_said() {
+    local all n c out="" i=0
+    all=$(capability_names)
+    n=$(printf '%s\n' "$all" | wc -l)
+    for c in $all; do
+        i=$((i + 1))
+        if [ "$i" -eq 1 ]; then out=$c; elif [ "$i" -eq "$n" ]; then out="$out or $c"; else out="$out, $c"; fi
+    done
+    printf '%s\n' "$out"
 }
 
 # real_path <file>: the file's physical path, every symlink on the way followed, the file's own

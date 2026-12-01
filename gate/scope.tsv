@@ -2,8 +2,9 @@
 # one row each, tab-separated: the path (a paths: glob, as the workflow has it), skip or
 # gate:<releases> (the releases, comma-separated, that a change to it can break, so the gate boots
 # those alone), and why. tests/gate_workflow.bats holds the paths equal to the workflow's.
-assets/pins/sources.tsv	gate:10.9,10.6	every pinned source: the boot stack (OpenCorePkg, Lilu, VirtualSMC), what builds it, and Apple's media, which both releases boot from
+assets/pins/sources.tsv	gate:10.9,10.6,10.14	every pinned source: the boot stack (OpenCorePkg, Lilu, VirtualSMC), what builds it, and Apple's media, which every release boots from
 assets/firmware/config.plist	gate:10.9	10.9's OpenCore configuration, which loads Lilu and VirtualSMC and boots the guest
 templates/mavericks-aquatransport/aquatransport.pkr.hcl	gate:10.9	the Aqua Transport version and digest the 10.9 layer installs
 components/**	skip	OpenSSH has its own on-VM smoke test before it releases; the owner, 2026-10-12
 assets/firmware/snowleopard/config.plist	gate:10.6	10.6's OpenCore configuration, which loads Lilu and VirtualSMC and boots the guest
+assets/firmware/mojave/config.plist	gate:10.14	10.14's OpenCore configuration, which loads no Lilu or VirtualSMC (QEMU's isa-applesmc is its SMC) and boots the guest

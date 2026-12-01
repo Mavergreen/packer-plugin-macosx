@@ -60,6 +60,12 @@
 # is. bin/gate-vm.sh reads it, and only it, to log in, shut down and size
 # the guest as that release needs (docs/decisions/0014, "The boot gate").
 # guest-macosx-release: 10.6
+#
+# THE CAPABILITIES, the promises this box keeps, on the line below: each one
+# a name in lib/capabilities.tsv, held to by bin/gate.sh, and asked for by
+# a job that needs it (docs/decisions/0050). A box without the updates
+# has no security-updates.
+# guest-macosx-capabilities: ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity
 Vagrant.configure("2") do |config|
   boxdir = File.expand_path(__dir__)
 

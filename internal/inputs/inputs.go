@@ -28,7 +28,7 @@ func (r Row) line() string { return r.Key + "\t" + r.Value }
 // repoParts is the parts a data source builds that have repository-side
 // inputs to declare: installesd lists esd; firmware lists opencore, ovmf
 // and efi; media lists payload and media.
-var repoParts = []string{"esd", "opencore", "ovmf", "efi", "efi-snowleopard", "payload", "media", "media-snowleopard"}
+var repoParts = []string{"esd", "opencore", "ovmf", "efi", "efi-snowleopard", "efi-mojave", "installer-mojave", "payload", "media", "media-snowleopard", "media-mojave"}
 
 // RepoRows is the part's repository-side inputs: the pins, patches and
 // embedded files it builds from (the payload's are the three files it
@@ -45,6 +45,14 @@ func RepoRows(reg *pins.Registry, part, compiler string) ([]Row, error) {
 			sourcePin(reg, "apple-installesd-10.9.5"),
 			sourceURLPin(reg, "apple-installesd-10.9.5"),
 		}, nil
+	case "efi-mojave":
+		return efiRows(reg, "assets/firmware/mojave/config.plist")
+	case "installer-mojave":
+		var rows []Row
+		for _, n := range fetch.MojaveInstallerNames() {
+			rows = append(rows, sourcePin(reg, n), sourceURLPin(reg, n))
+		}
+		return rows, nil
 	case "opencore":
 		return bootStackListing(reg, compiler, nil)
 	case "ovmf":
@@ -61,6 +69,8 @@ func RepoRows(reg *pins.Registry, part, compiler string) ([]Row, error) {
 		return mediaRows(reg)
 	case "media-snowleopard":
 		return discMediaRows()
+	case "media-mojave":
+		return mojaveMediaRows()
 	default:
 		return nil, fmt.Errorf("no such part %q; parts are: %s", part, strings.Join(repoParts, " "))
 	}
@@ -176,6 +186,32 @@ func discMediaRows() ([]Row, error) {
 		rows = append(rows, r...)
 	}
 	return rows, nil
+}
+
+// mojaveMediaRows is 10.14's media: the privops scripts every build
+// runs (assets/privops), 10.14's own (assets/privops/mojave), and its
+// hook (assets/guest/autoinstall/mojave) -- not 10.9's hooks, which its
+// media does not carry. Apple's files are named by the installer row.
+func mojaveMediaRows() ([]Row, error) {
+	var rows []Row
+	for _, t := range []struct{ prefix, dir string }{
+		{"autoinstall-mojave", "assets/guest/autoinstall/mojave"},
+		{"privops", "assets/privops"},
+		{"privops-mojave", "assets/privops/mojave"},
+	} {
+		r, err := treeRows(t.prefix, t.dir)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, r...)
+	}
+	// 10.9's hook rides along as autoinstall-common.sh: the 10.14 hook runs
+	// its log follower and its refusal of logins (media.AutoinstallFilesFor).
+	sum, err := embeddedSHA256("assets/guest/autoinstall/autoinstall.sh")
+	if err != nil {
+		return nil, err
+	}
+	return append(rows, Row{"autoinstall-common:autoinstall.sh", sum}), nil
 }
 
 // sourcePin is source:<name> with the registry row's sha256, or ABSENT

@@ -51,6 +51,7 @@ type FlatDatasourceOutput struct {
 	SHA256            *string `mapstructure:"sha256" cty:"sha256" hcl:"sha256"`
 	ContentDigest     *string `mapstructure:"content_digest" cty:"content_digest" hcl:"content_digest"`
 	SSHPrivateKeyFile *string `mapstructure:"ssh_private_key_file" cty:"ssh_private_key_file" hcl:"ssh_private_key_file"`
+	StagePath         *string `mapstructure:"stage_path" cty:"stage_path" hcl:"stage_path"`
 }
 
 // FlatMapstructure returns a new FlatDatasourceOutput.
@@ -69,6 +70,7 @@ func (*FlatDatasourceOutput) HCL2Spec() map[string]hcldec.Spec {
 		"sha256":               &hcldec.AttrSpec{Name: "sha256", Type: cty.String, Required: false},
 		"content_digest":       &hcldec.AttrSpec{Name: "content_digest", Type: cty.String, Required: false},
 		"ssh_private_key_file": &hcldec.AttrSpec{Name: "ssh_private_key_file", Type: cty.String, Required: false},
+		"stage_path":           &hcldec.AttrSpec{Name: "stage_path", Type: cty.String, Required: false},
 	}
 	return s
 }

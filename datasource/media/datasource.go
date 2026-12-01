@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -94,6 +95,10 @@ type DatasourceOutput struct {
 	// SSH login; with a user-supplied authorized_key it is "", and the
 	// template takes the private key from a variable.
 	SSHPrivateKeyFile string `mapstructure:"ssh_private_key_file"`
+	// StagePath is, for 10.14, the stage disk in the store: an empty HFS+
+	// volume the media's hook assembles the installer onto, attached with
+	// snapshot=on so the store's copy stays empty; "" for 10.9 and 10.6.
+	StagePath string `mapstructure:"stage_path"`
 }
 
 // recipe is a row in every listing, standing for the Go that shapes this
@@ -108,14 +113,16 @@ type DatasourceOutput struct {
 // The goldens part is the digest of that code's goldens (recipe_test.go's
 // recipeGoldens), and TestRecipePinsTheGoldens fails when they change and
 // this does not.
-const recipe = "7 goldens:c4ba0d225835c0dc"
+const recipe = "7 goldens:056bd6f87c0ea011"
 
 // Datasource is mavericks-media.
 type Datasource struct {
 	config Config
 	// release is "" for 10.9, mavericks-media; "snowleopard" for 10.6,
 	// whose build ExecuteSnowLeopard starts, with config.InstallESD
-	// naming snowleopard-installer's verified volume instead.
+	// naming snowleopard-installer's verified volume instead; "mojave"
+	// for 10.14, ExecuteMojave's, with config.InstallESD naming
+	// mojave-installer's directory.
 	release string
 }
 
@@ -144,6 +151,23 @@ func ExecuteSnowLeopard(s SnowLeopard) (cty.Value, error) {
 	return d.Execute()
 }
 
+// Mojave is mojave-media's settings: snowleopard-media's, with
+// mojave-installer's directory as the installer. 10.14 keeps its own
+// OpenSSH 7.9.
+type Mojave SnowLeopard
+
+// ExecuteMojave is mojave-media's Execute: the same store, listing,
+// payload, updates and outputs as mavericks-media, plus the stage disk,
+// from Apple's catalogue files (media.Builder.BuildMojave).
+func ExecuteMojave(m Mojave) (cty.Value, error) {
+	d := &Datasource{release: "mojave", config: Config{
+		InstallESD: m.Installer, User: m.User, AuthorizedKey: m.AuthorizedKey,
+		OpenSSH: configHelper.TriFalse, Updates: m.Updates, ExtraSpaceMiB: m.ExtraSpaceMiB,
+		PrivopsTimeout: m.PrivopsTimeout, CacheDir: m.CacheDir,
+	}}
+	return d.Execute()
+}
+
 // rel is the release this build is for, as internal packages name it.
 func (d *Datasource) rel() string {
 	if d.release == "" {
@@ -163,6 +187,7 @@ const (
 	publicKey     = "vagrant_insecure_key.pub"
 	userKey       = "authorized_key.pub"
 	updatesSubdir = "updates"
+	stageName     = "stage.img"
 )
 
 // userName is what Configure accepts for user: a macOS short name's
@@ -236,6 +261,8 @@ type mediaBuilder interface {
 	Preflight() error
 	Build(ctx context.Context, esd string, o media.Options) (string, error)
 	BuildFromVolume(ctx context.Context, volume, release string, o media.Options) (string, error)
+	BuildMojave(ctx context.Context, dir string, want map[string]string, o media.Options) (string, error)
+	CreateStage(ctx context.Context, path string) error
 	ContentDigest(ctx context.Context, img string, listing io.Writer) (media.Digest, error)
 }
 
@@ -244,7 +271,7 @@ type mediaBuilder interface {
 // the payload with internal/payload and the media on this host's
 // privops microVM.
 var (
-	hostCheck       = hostcheck.Check
+	hostCheck       = hostcheck.CheckFor
 	loadRegistry    = pins.Embedded
 	openSSHReleases = fetch.DefaultOpenSSHReleases
 	buildPayload    = payload.Build
@@ -269,8 +296,9 @@ func (d *Datasource) Execute() (cty.Value, error) {
 
 	// 1. The host, before anything: a CPU without VT-x or AMD-V, any
 	// vendor but Intel or AMD, or no writable /dev/kvm is refused by name,
-	// and so is any OS but Linux.
-	if err := hostCheck(); err != nil {
+	// and so is any OS but Linux; and a 10.14 build on a CPU without
+	// SSE4.2 or POPCNT.
+	if err := hostCheck(d.rel()); err != nil {
 		return null, err
 	}
 
@@ -344,6 +372,9 @@ func (d *Datasource) Execute() (cty.Value, error) {
 	output := DatasourceOutput{Path: img, SHA256: sum, ContentDigest: fields[0]}
 	if c.AuthorizedKey == "" {
 		output.SSHPrivateKeyFile = filepath.Join(dir, privateKey)
+	}
+	if d.rel() == "mojave" {
+		output.StagePath = filepath.Join(dir, stageName)
 	}
 	return hcl2helper.HCL2ValueFromConfig(output, d.OutputSpec()), nil
 }
@@ -436,11 +467,16 @@ func (d *Datasource) listing(reg *pins.Registry, key []byte, osh *fetch.OpenSSHR
 		}
 	}
 	if d.rel() != "mavericks" {
-		// The installer volume's store entry is named by the digest of
-		// the disc image's sha256 and its recipe: that names this input.
+		// The installer's store entry is named by the digest of its
+		// inputs and its recipe: that names this input.
+		// mojave-installer's entry is the directory itself.
+		installer := filepath.Base(filepath.Dir(c.InstallESD))
+		if d.rel() == "mojave" {
+			installer = filepath.Base(c.InstallESD)
+		}
 		extras = append(extras,
 			inputs.Row{Key: "release", Value: d.rel()},
-			inputs.Row{Key: "installer", Value: filepath.Base(filepath.Dir(c.InstallESD))})
+			inputs.Row{Key: "installer", Value: installer})
 	}
 	stamp, err := inputs.UpdatesStampFor(reg, d.rel(), c.Updates)
 	if err != nil {
@@ -527,6 +563,10 @@ func (d *Datasource) make(ctx context.Context, g *fetch.Getter, reg *pins.Regist
 		if err := checkESD(reg, c.InstallESD); err != nil {
 			return err
 		}
+	} else if d.rel() == "mojave" {
+		if !config.RegularFile(filepath.Join(c.InstallESD, "BaseSystem.dmg")) {
+			return fmt.Errorf("installer: no verified installer files in %s (mojave-installer's path)", c.InstallESD)
+		}
 	} else if !config.RegularFile(c.InstallESD) {
 		return fmt.Errorf("installer: no verified installer volume at %s", c.InstallESD)
 	}
@@ -586,9 +626,13 @@ func (d *Datasource) make(ctx context.Context, g *fetch.Getter, reg *pins.Regist
 		extra = append(extra, pkgs.Base, pkgs.Replace)
 	}
 	extra = append(extra, staged...)
-	mib, err := media.UpdatesExtraMiB(updatePaths)
-	if err != nil {
-		return err
+	// 10.14's media is sized by what it carries; 10.9's partition is a
+	// fixed size the updates must bring their own room to.
+	mib := 0
+	if d.rel() != "mojave" {
+		if mib, err = media.UpdatesExtraMiB(updatePaths); err != nil {
+			return err
+		}
 	}
 	o := media.Options{
 		Injectables:   media.Injectables{Release: d.release, Autoinstall: true, FirstbootPkg: pkg, ExtraPkgs: extra},
@@ -597,9 +641,18 @@ func (d *Datasource) make(ctx context.Context, g *fetch.Getter, reg *pins.Regist
 	}
 	// Build asks Validate and Preflight again, now with the packages.
 	var built string
-	if d.rel() == "mavericks" {
+	switch d.rel() {
+	case "mavericks":
 		built, err = mb.Build(ctx, c.InstallESD, o)
-	} else {
+	case "mojave":
+		want, werr := mojaveSums(reg)
+		if werr != nil {
+			return werr
+		}
+		if built, err = mb.BuildMojave(ctx, c.InstallESD, want, o); err == nil {
+			err = mb.CreateStage(ctx, filepath.Join(dir, stageName))
+		}
+	default:
 		built, err = mb.BuildFromVolume(ctx, c.InstallESD, d.rel(), o)
 	}
 	if err != nil {
@@ -629,6 +682,20 @@ func (d *Datasource) make(ctx context.Context, g *fetch.Getter, reg *pins.Regist
 		}
 	}
 	return nil
+}
+
+// mojaveSums is each 10.14 installer file's pinned sha256, by the name
+// mojave-installer files it under: Apple's, the last element of its URL.
+func mojaveSums(reg *pins.Registry) (map[string]string, error) {
+	want := map[string]string{}
+	for _, n := range fetch.MojaveInstallerNames() {
+		src, err := reg.Lookup(n)
+		if err != nil {
+			return nil, err
+		}
+		want[path.Base(src.URL)] = src.SHA256
+	}
+	return want, nil
 }
 
 // checkESD refuses an ESD whose sha256 is not the pinned one: the

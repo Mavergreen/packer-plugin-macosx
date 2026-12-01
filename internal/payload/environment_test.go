@@ -24,6 +24,9 @@ import (
 //	mavericks-installer.txt    10.9's OS X Base System, on our media
 //	snowleopard-installed.txt  10.6.0 as installed, before any update
 //	mavericks-installed.txt    10.9.5 as installed
+//	mojave-installer.txt       10.14.6's macOS Base System, on our media
+//	mojave-installed.txt       10.14.6 as installed (18G103), where its
+//	                           postinstall and firstboot.sh both run
 //
 // Each line is a path: /bin, /sbin, /usr/bin, /usr/sbin, and for an
 // installed system /usr/libexec.
@@ -398,8 +401,10 @@ func TestThePayloadsScriptsRunOnlyTheirEnvironmentsCommands(t *testing.T) {
 		lists  []string
 	}{
 		{"assets/guest/autoinstall/autoinstall.sh", []string{"snowleopard-installer.txt", "mavericks-installer.txt"}},
-		{"assets/guest/postinstall", []string{"snowleopard-installer.txt", "mavericks-installer.txt"}},
-		{"assets/guest/firstboot.sh", []string{"snowleopard-installed.txt+" + updatedList, "mavericks-installed.txt"}},
+		{"assets/guest/autoinstall/mojave/autoinstall.sh", []string{"mojave-installer.txt"}},
+		// 10.14 runs postinstall at the installed system's first boot.
+		{"assets/guest/postinstall", []string{"snowleopard-installer.txt", "mavericks-installer.txt", "mojave-installed.txt"}},
+		{"assets/guest/firstboot.sh", []string{"snowleopard-installed.txt+" + updatedList, "mavericks-installed.txt", "mojave-installed.txt"}},
 	} {
 		b, err := fs.ReadFile(macosx.Files, tc.script)
 		if err != nil {

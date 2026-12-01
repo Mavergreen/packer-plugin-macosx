@@ -171,13 +171,16 @@ for j in [j for j in list(jobs) + list(legs) if "steps" in job(j)]:
 '
 }
 
-@test "the gate jobs set up go, packer 1.16.2 as ci.yml does, shipyard and the host" {
+@test "the gate jobs set up go, ci.yml's one packer, shipyard and the host" {
     py '
 civ = [s["with"]["version"] for s in ci["jobs"]["template"]["steps"] if s.get("uses", "").startswith("hashicorp/setup-packer@")]
 cia = [s["uses"] for s in ci["jobs"]["template"]["steps"] if s.get("uses", "").startswith("hashicorp/setup-packer@")]
 for j in LEGS:
     p = uses(j, "hashicorp/setup-packer")
-    assert [s["uses"] for s in p] == cia and [s["with"]["version"] for s in p] == civ == ["1.16.2"], (j, p)
+    # one version, the one in ci.yml, wherever Renovate moved it; never named in a step, where a bump
+    # would leave it stale
+    assert len(civ) == 1 and [s["uses"] for s in p] == cia and [s["with"]["version"] for s in p] == civ, (j, p)
+    assert all(s.get("name") == "Set up Packer" for s in p), (j, p)
     assert uses(j, "actions/setup-go"), j
     assert uses(j, "Mavergreen/shipyard/.github/actions/install"), j
     hs = [s for s in steps(j) if s.get("run", "").strip() == "bin/gate-host-setup.sh"]
@@ -434,9 +437,10 @@ assert got == want, (got, want)
 
 @test "the scope rows gate each path on the releases it can break, and skip OpenSSH, saying why" {
     s="$REPO/gate/scope.tsv"
-    grep -qx "assets/pins/sources.tsv	gate:10.9,10.6	.*" "$s"
+    grep -qx "assets/pins/sources.tsv	gate:10.9,10.6,10.14	.*" "$s"
     grep -qx "assets/firmware/config.plist	gate:10.9	.*" "$s"
     grep -qx "assets/firmware/snowleopard/config.plist	gate:10.6	.*" "$s"
+    grep -qx "assets/firmware/mojave/config.plist	gate:10.14	.*" "$s"
     grep -qx "templates/mavericks-aquatransport/aquatransport.pkr.hcl	gate:10.9	.*" "$s"
     grep -qxF "components/**	skip	OpenSSH has its own on-VM smoke test before it releases; the owner, 2026-10-12" "$s"
     run grep -n "gated by hand\|no 10.6 disc" "$s"
@@ -501,7 +505,7 @@ EOF
         GATE_FORCE='' GATE_CONTROL_REF='' run bash "$w/step.sh"
     [ "$status" -eq 0 ]
     [ "$(cat "$w/out")" = "$(printf '%s\n' 'decision=not-gated' 'reason=not a Renovate update' 'control_ref=' \
-        'event=pull_request' 'releases=["10.9","10.6"]' 'release_list=')" ]
+        'event=pull_request' 'releases=["10.9","10.6","10.14"]' 'release_list=')" ]
 }
 
 @test "renovate's Packer manager reads every workflow that sets up Packer, and no other" {
@@ -519,6 +523,18 @@ for f in sorted(os.listdir(d)):
     assert bool(rx.search(".github/workflows/" + f)) == sets_up, (f, sets_up)
 assert rx.search(".github/workflows/gate-release.yml")
 ' "$REPO/.github/renovate.json" "$REPO"
+}
+
+@test "one rule bumps Packer: Renovate's own github-actions reading of setup-packer is off" {
+    # Renovate's github-actions manager reads setup-packer's `with: version` too (depName packer,
+    # type uses-with), so one release opened two PRs on the same lines (#42, #43, 2026-11-30)
+    python3 -I -c '
+import json, sys
+c = json.load(open(sys.argv[1]))
+off = [r for r in c["packageRules"] if r.get("matchManagers") == ["github-actions"]
+       and r.get("matchDepNames") == ["packer"] and r.get("enabled") is False]
+assert len(off) == 1 and off[0].get("description"), off
+' "$REPO/.github/renovate.json"
 }
 
 @test "ci.yml's header no longer says CI never builds an image, and points to gate.yml" {

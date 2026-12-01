@@ -97,6 +97,7 @@ locals {
   # template/template/box.Vagrantfile.pkrtpl).
   box_vagrantfile = templatefile("box.Vagrantfile.pkrtpl", {
     user        = var.user
+    updates     = var.updates
     cpu         = var.cpu
     memory      = var.memory
     cpus        = var.cpus != null ? var.cpus : (var.updates == "none" ? 1 : 2)

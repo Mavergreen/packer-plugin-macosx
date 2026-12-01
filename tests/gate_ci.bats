@@ -802,7 +802,7 @@ scope_releases() { run --separate-stderr "$CI" scope-releases <<< "$1"; }
     for line in "not-gated not a Renovate update" "pins-unfilled re-pin it"; do
         scope_releases "$line"
         [ "$status" -eq 0 ]
-        [ "$output" = "$(printf '%s\n' 'releases=["10.9","10.6"]' 'release_list=')" ]
+        [ "$output" = "$(printf '%s\n' 'releases=["10.9","10.6","10.14"]' 'release_list=')" ]
     done
 }
 

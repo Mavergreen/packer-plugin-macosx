@@ -405,6 +405,18 @@ func TestTheBuildsGuestReachesNothingOffLink(t *testing.T) {
 	templatetest.CheckGuestNetwork(t, osName, osName+".pkr.hcl")
 }
 
+// TestBoxVagrantfileDeclaresItsCapabilities: the promises this box keeps,
+// on the one line bin/gate-vm.sh reads (docs/decisions/0050); without
+// updates, no security-updates.
+func TestBoxVagrantfileDeclaresItsCapabilities(t *testing.T) {
+	templatetest.CheckBoxCapabilities(t, osName, boxOverrides, []string{"ssh", "sudo", "security-updates", "quiet-diagnostics", "prompt-shutdown", "distinct-identity"})
+	none := map[string]cty.Value{"updates": cty.StringVal("none")}
+	for k, v := range boxOverrides {
+		none[k] = v
+	}
+	templatetest.CheckBoxCapabilities(t, osName, none, []string{"ssh", "sudo", "quiet-diagnostics", "prompt-shutdown", "distinct-identity"})
+}
+
 // TestBoxVagrantfileNamesItsRelease: the box says it is 10.6, on the one line
 // bin/gate-vm.sh reads to accept 10.6's ssh-rsa, shut down with a bare
 // shutdown and boot one CPU, as this box's own Vagrantfile does.

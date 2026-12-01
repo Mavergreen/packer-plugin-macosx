@@ -107,7 +107,7 @@ func golden(t *testing.T, name string) []byte {
 // committed with the change (testdata/golden/README.md).
 var updateGoldens = flag.Bool("update", false, "rewrite testdata/golden/postinstall-*.golden from the code's output (see testdata/golden/README.md)")
 
-// postinstallGolden is golden for the three postinstall goldens, or,
+// postinstallGolden is golden for the postinstall goldens, or,
 // under -update, writes got over the golden and returns it.
 func postinstallGolden(t *testing.T, name string, got []byte) []byte {
 	t.Helper()
@@ -123,7 +123,7 @@ func postinstallGolden(t *testing.T, name string, got []byte) []byte {
 
 // fixedRSAKey and fixedEd25519Key are the keys the postinstall goldens
 // were made with: a golden comparison needs the same bytes every run, so
-// the three postinstall golden tests use these fixed keys
+// the postinstall golden tests use these fixed keys
 // (testdata/golden/README.md). rsaPubKey and ed25519PubKey (below)
 // generate a fresh key for every other test.
 func fixedRSAKey(t *testing.T) []byte     { return golden(t, "fixed-rsa.pub") }
@@ -1847,9 +1847,10 @@ func TestFirstbootShWritesTheShutdownHelperBeforeItsMarker(t *testing.T) {
 	if call > done {
 		t.Fatalf("write_shutdown_helper at line %d; want before the marker (line %d)", call+1, done+1)
 	}
-	// 10.9's alone: 10.6 has neither cause (MEASURED 2026-10-14, docs/decisions/0019).
-	if lines := strings.Split(string(b), "\n"); call < 1 || strings.TrimSpace(lines[call-1]) != `if [ -z "$GUEST_MACOSX_FB_RELEASE" ]; then` {
-		t.Errorf("write_shutdown_helper is not 10.9's alone; the line before it is %q", strings.TrimSpace(lines[call-1]))
+	// 10.9's and 10.14's: 10.6 has neither cause (MEASURED 2026-10-14,
+	// docs/decisions/0019); 10.14 restarts into its update through it.
+	if lines := strings.Split(string(b), "\n"); call < 1 || strings.TrimSpace(lines[call-1]) != `if [ -z "$GUEST_MACOSX_FB_RELEASE" ] || [ "$GUEST_MACOSX_FB_RELEASE" = mojave ]; then` {
+		t.Errorf("write_shutdown_helper is not 10.9's and 10.14's alone; the line before it is %q", strings.TrimSpace(lines[call-1]))
 	}
 	for _, want := range []string{
 		"mkdir -p /usr/local/sbin",
@@ -1887,8 +1888,8 @@ func TestTheShutdownHelperStopsUserEventAgentThenManagedClientThenShutsDown(t *t
 		`/usr/bin/python - <<'GUEST_MACOSX_PY_EOF'`,
 		`SYSTEM = '/System/Library/LaunchDaemons/com.apple.UserEventAgent-System.plist'`,
 		`jobs, checked, bad, why = starting()`,
-		`subprocess.call(['/bin/launchctl', 'unload', SYSTEM])`,
-		`while running('UserEventAgent (System)'):`,
+		`subprocess.Popen(['/bin/launchctl', 'unload', SYSTEM], stderr=subprocess.PIPE)`,
+		`while not kept and running('UserEventAgent (System)'):`,
 		`now = [a for a in agents() if dirty(a[0])]`,
 		`if cmd.strip() == MC + ' -s':`,
 		`subprocess.call(['/bin/kill'] + mc)`,
@@ -1991,5 +1992,185 @@ func TestTheShutdownHelperParses(t *testing.T) {
 	}
 	if out, err := exec.Command(py, "-I", "-m", "py_compile", src).CombinedOutput(); err != nil {
 		t.Fatalf("python3 -m py_compile: %v\n%s", err, out)
+	}
+}
+
+// --- Mojave -----------------------------------------------------------------
+
+func TestAMojaveConfNamesItsRelease(t *testing.T) {
+	c := DefaultConfig()
+	c.Release = "mojave"
+	conf, err := Conf(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(conf), "\nGUEST_MACOSX_FB_RELEASE=mojave\n") {
+		t.Fatalf("conf does not name its release:\n%s", conf)
+	}
+}
+
+func TestAMojaveConfRefusesOpenSSH(t *testing.T) {
+	dir := t.TempDir()
+	c := DefaultConfig()
+	c.Release = "mojave"
+	c.OpenSSHPkgs = []string{fakePkg(t, dir, "openssh-10.5p1.pkg")}
+	c.OpenSSHTag = "10.5p1-mavericks.2"
+	if _, err := Conf(c); err == nil || !strings.Contains(err.Error(), "10.14") {
+		t.Fatalf("err = %v; want OpenSSH refused, naming 10.14", err)
+	}
+}
+
+// TestAMojaveGuestTakesAnEd25519Key: 10.14 ships OpenSSH 7.9, which reads
+// Ed25519 keys (6.5 and later) but not security keys (8.2 and later).
+func TestAMojaveGuestTakesAnEd25519Key(t *testing.T) {
+	dir := t.TempDir()
+	c := DefaultConfig()
+	c.Release = "mojave"
+	c.SSHKey = filepath.Join(dir, "k.pub")
+	os.WriteFile(c.SSHKey, ed25519PubKey(t), 0o644)
+	if _, err := validateConfig(c, nil); err != nil {
+		t.Fatalf("10.14 refused an Ed25519 key: %v", err)
+	}
+	var logged []string
+	os.WriteFile(c.SSHKey, append(ed25519PubKey(t), "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIH1 x\n"...), 0o644)
+	if _, err := validateConfig(c, func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(logged, "\n"), "7.9") {
+		t.Fatalf("a security key for 10.14 drew no warning naming OpenSSH 7.9: %q", logged)
+	}
+}
+
+// TestAMojavePostinstallCarriesUpdatesFromTheMountedMedia: 10.14's
+// postinstall runs at the installed system's first boot, from wherever
+// installd put the package, so the updates are not beside it: they are on
+// the media, mounted at /Volumes/macOS Base System, under guest-macosx
+// (GUEST_MACOSX_MEDIA_FILES stands in for that path here).
+func TestAMojavePostinstallCarriesUpdatesFromTheMountedMedia(t *testing.T) {
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "id_rsa.pub")
+	os.WriteFile(keyPath, rsaPubKey(t), 0o644)
+	media, staged := filepath.Join(dir, "media"), filepath.Join(dir, "installd")
+	os.MkdirAll(media, 0o755)
+	os.MkdirAll(staged, 0o755)
+	c := DefaultConfig()
+	c.Release = "mojave"
+	c.SSHKey = keyPath
+	c.Updates = "security"
+	c.UpdatePkgs = []MediaFile{{Path: fakePkg(t, media, "guest-macosx-update-01-SecUpd2021-005Mojave.pkg"), Name: "guest-macosx-update-01-SecUpd2021-005Mojave.pkg"}}
+	out := filepath.Join(staged, "guest-macosx-firstboot.pkg")
+	if _, err := Build(context.Background(), proc.Exec{}, c, out, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	pkg, _ := os.ReadFile(out)
+	postPath := filepath.Join(dir, "postinstall")
+	os.WriteFile(postPath, extractPostinstall(t, pkg), 0o755)
+	target := filepath.Join(dir, "target")
+	os.MkdirAll(target, 0o755)
+	cmd := exec.Command("sh", postPath, out, "/dest", target, "/")
+	cmd.Env = append(os.Environ(), "GUEST_MACOSX_MEDIA_FILES="+media)
+	if combined, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("postinstall: %v: %s", err, combined)
+	}
+	if _, err := os.Stat(filepath.Join(target, "private", "var", "db", ".guest-macosx-firstboot", "updates", c.UpdatePkgs[0].Name)); err != nil {
+		t.Fatalf("the update was not carried from the media: %v", err)
+	}
+	if !bytes.Contains(postinstallSh(t), []byte(`"${GUEST_MACOSX_MEDIA_FILES:-/Volumes/macOS Base System/guest-macosx}"`)) {
+		t.Fatal("postinstall does not look on 10.14's mounted media by default")
+	}
+}
+
+// TestAMojaveConfMatchesThePostinstallGolden: the postinstall a 10.14
+// build assembles, named for its release, from fixedRSAKey.
+func TestAMojaveConfMatchesThePostinstallGolden(t *testing.T) {
+	c := DefaultConfig()
+	c.Release, c.Hostname = "mojave", "mojave"
+	conf, err := Conf(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Postinstall(conf, fixedRSAKey(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := postinstallGolden(t, "postinstall-mojave.golden", got); !bytes.Equal(got, want) {
+		t.Fatalf("postinstall differs from its golden:\n--- got ---\n%s\n--- golden ---\n%s", got, want)
+	}
+}
+
+// runMojavePostinstall builds a 10.14 payload, runs its postinstall
+// against a fake target holding 10.9's telemetry plugin and systemstats
+// jobs, with a launchctl stub first on PATH, and returns the target and
+// what the stub was asked. live runs it as on the booted system.
+func runMojavePostinstall(t *testing.T, live bool) (target, calls, log string) {
+	t.Helper()
+	dir := t.TempDir()
+	keyPath := filepath.Join(dir, "id_rsa.pub")
+	os.WriteFile(keyPath, rsaPubKey(t), 0o644)
+	c := DefaultConfig()
+	c.Release = "mojave"
+	c.SSHKey = keyPath
+	out := filepath.Join(dir, "guest-macosx-firstboot.pkg")
+	if _, err := Build(context.Background(), proc.Exec{}, c, out, t.Logf); err != nil {
+		t.Fatal(err)
+	}
+	pkg, _ := os.ReadFile(out)
+	postPath := filepath.Join(dir, "postinstall")
+	os.WriteFile(postPath, extractPostinstall(t, pkg), 0o755)
+	target = filepath.Join(dir, "target")
+	for _, d := range []string{"System/Library/UserEventPlugins/com.apple.telemetry.plugin", "System/Library/LaunchDaemons"} {
+		os.MkdirAll(filepath.Join(target, d), 0o755)
+	}
+	os.WriteFile(filepath.Join(target, "System/Library/LaunchDaemons/com.apple.systemstatsd.plist"), []byte("<plist/>"), 0o644)
+	stub := filepath.Join(dir, "stub")
+	os.MkdirAll(stub, 0o755)
+	callf := filepath.Join(dir, "calls")
+	b, err := os.ReadFile(filepath.Join("testdata", "launchctl-stub.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(stub, "launchctl"), b, 0o755)
+	cmd := exec.Command("sh", postPath, out, "/dest", target, "/")
+	cmd.Env = append(os.Environ(), "PATH="+stub+":"+os.Getenv("PATH"), "STUB_CALLS="+callf)
+	if live {
+		// The target stands in for the running system's root.
+		cmd.Env = append(cmd.Env, "GUEST_MACOSX_ROOT="+target)
+	}
+	combined, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("postinstall: %v: %s", err, combined)
+	}
+	cb, _ := os.ReadFile(callf)
+	return target, string(cb), string(combined)
+}
+
+// TestAMojavePostinstallLeaves109sWorkaroundsAlone: the telemetry plugin
+// and the systemstats jobs are set aside for 10.9's defects
+// (docs/decisions/0020, 0022); 10.14 is not known to have them, and its
+// /System is SIP's.
+func TestAMojavePostinstallLeaves109sWorkaroundsAlone(t *testing.T) {
+	target, _, log := runMojavePostinstall(t, false)
+	for _, p := range []string{"System/Library/UserEventPlugins/com.apple.telemetry.plugin", "System/Library/LaunchDaemons/com.apple.systemstatsd.plist"} {
+		if _, err := os.Stat(filepath.Join(target, p)); err != nil {
+			t.Errorf("10.14's postinstall moved %s: %v", p, err)
+		}
+	}
+	if !strings.Contains(log, "telemetry plugin: left in place on 10.14") {
+		t.Errorf("the log does not say why the plugin stayed:\n%s", log)
+	}
+}
+
+// TestAPostinstallOnTheRunningSystemLoadsTheDaemon: 10.14 runs the
+// postinstall on its booted system, after launchd has read
+// /Library/LaunchDaemons, so the postinstall loads the first-boot job
+// itself; on an install target (10.9's, 10.6's) it never does.
+func TestAPostinstallOnTheRunningSystemLoadsTheDaemon(t *testing.T) {
+	_, calls, _ := runMojavePostinstall(t, false)
+	if calls != "" {
+		t.Fatalf("launchctl asked %q for a target that is not the running system", calls)
+	}
+	_, calls, log := runMojavePostinstall(t, true)
+	if !strings.HasPrefix(calls, "launchctl load -w ") || !strings.HasSuffix(strings.TrimSpace(calls), "/Library/LaunchDaemons/guest-macosx.firstboot.plist") {
+		t.Fatalf("launchctl asked %q; want the first-boot job loaded\n%s", calls, log)
 	}
 }

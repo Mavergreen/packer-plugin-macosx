@@ -81,7 +81,8 @@ type Config struct {
 	Updates    string
 
 	// Release is the OS the payload is for: "" or "mavericks" for 10.9,
-	// "snowleopard" for 10.6, which firstboot.sh reads as GUEST_MACOSX_FB_RELEASE.
+	// "snowleopard" for 10.6, "mojave" for 10.14, which firstboot.sh reads as
+	// GUEST_MACOSX_FB_RELEASE.
 	// A 10.9 conf says nothing about it, so it is what it always was.
 	Release string
 }
@@ -276,12 +277,15 @@ func fieldErrorf(field, format string, a ...any) error {
 // name), and the password (only when set). Every value is bashQuote'd.
 func Conf(c Config) ([]byte, error) {
 	switch c.Release {
-	case "", "mavericks", "snowleopard":
+	case "", "mavericks", "snowleopard", "mojave":
 	default:
-		return nil, fieldErrorf("Release", "unknown %q: choose mavericks or snowleopard", c.Release)
+		return nil, fieldErrorf("Release", "unknown %q: choose mavericks, snowleopard or mojave", c.Release)
 	}
 	if c.Release == "snowleopard" && len(c.OpenSSHPkgs) > 0 {
 		return nil, fieldErrorf("OpenSSHPkgs", "the family's OpenSSH targets 10.9, not 10.6")
+	}
+	if c.Release == "mojave" && len(c.OpenSSHPkgs) > 0 {
+		return nil, fieldErrorf("OpenSSHPkgs", "the family's OpenSSH targets 10.9, not 10.14, whose own OpenSSH 7.9 the box keeps")
 	}
 
 	var b bytes.Buffer
@@ -357,8 +361,8 @@ func Conf(c Config) ([]byte, error) {
 		}
 	}
 
-	if c.Release == "snowleopard" {
-		b.WriteString("GUEST_MACOSX_FB_RELEASE=snowleopard\n")
+	if c.Release == "snowleopard" || c.Release == "mojave" {
+		b.WriteString("GUEST_MACOSX_FB_RELEASE=" + c.Release + "\n")
 	}
 
 	if c.Password != "" {
@@ -460,7 +464,7 @@ func keyLines(key []byte) []string {
 // ssh-/ecdsa-: a real OpenSSH private key has no such line, and would
 // otherwise be refused with "does not look like an SSH public key"
 // rather than the more specific PRIVATE message. See TestKeyRules.
-func validateKey(path string, key []byte, hasOpenSSH bool, tag string, log func(string, ...any)) error {
+func validateKey(path string, key []byte, hasOpenSSH, sk bool, tag string, log func(string, ...any)) error {
 	head := key
 	if len(head) > 64 {
 		head = head[:64]
@@ -494,7 +498,7 @@ func validateKey(path string, key []byte, hasOpenSSH bool, tag string, log func(
 		var ok bool
 		if hasOpenSSH {
 			ok = slices.Contains([]string{"ssh-ed25519", "ssh-rsa", "ssh-dss"}, typ) ||
-				strings.HasPrefix(typ, "ecdsa-sha2-") || strings.HasPrefix(typ, "sk-")
+				strings.HasPrefix(typ, "ecdsa-sha2-") || (sk && strings.HasPrefix(typ, "sk-"))
 		} else {
 			ok = slices.Contains([]string{"ssh-rsa", "ssh-dss"}, typ) || strings.HasPrefix(typ, "ecdsa-sha2-")
 		}
@@ -597,7 +601,13 @@ func validateConfig(c Config, log func(string, ...any)) ([]byte, error) {
 		return nil, fieldErrorf("SSHKey", "%w", err)
 	}
 	hasOpenSSH := len(c.OpenSSHPkgs) > 0
-	if err := validateKey(c.SSHKey, key, hasOpenSSH, c.OpenSSHTag, log); err != nil {
+	// 10.14's own OpenSSH 7.9 reads Ed25519 keys, as the family's does,
+	// but not security keys, which arrived in 8.2.
+	modern, tag, sk := hasOpenSSH, c.OpenSSHTag, hasOpenSSH
+	if c.Release == "mojave" {
+		modern, tag, sk = true, "7.9 (10.14's own)", false
+	}
+	if err := validateKey(c.SSHKey, key, modern, sk, tag, log); err != nil {
 		return nil, err
 	}
 
@@ -628,7 +638,8 @@ func validateConfig(c Config, log func(string, ...any)) ([]byte, error) {
 
 // Build validates c, assembles firstboot.conf and the postinstall script,
 // checks the result is valid shell (via r, so a fake can refuse it in a
-// test), packages it with flatPackage, and writes out and its out.sha256
+// test), packages it with flatPackage (for 10.14, wrapped by
+// ProductArchive), and writes out and its out.sha256
 // sidecar -- both by writing a temp file and renaming it into place, so a
 // reader never sees a partial file. It returns the package's own sha256.
 func Build(ctx context.Context, r proc.Runner, c Config, out string, log func(string, ...any)) (string, error) {
@@ -674,6 +685,13 @@ func Build(ctx context.Context, r proc.Runner, c Config, out string, log func(st
 	pkg, err := flatPackage(post, Identifier, Version)
 	if err != nil {
 		return "", err
+	}
+	// 10.14's startosinstall --installpackage takes a product archive and
+	// refuses a component package (MEASURED 2026-11-29).
+	if c.Release == "mojave" {
+		if pkg, err = ProductArchive(pkg, Identifier, Version); err != nil {
+			return "", err
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {

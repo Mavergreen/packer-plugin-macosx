@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Mavergreen/packer-plugin-macosx"
+	"github.com/Mavergreen/packer-plugin-macosx/internal/config"
 )
 
 // FirstbootPkgName is the first-boot payload's name on the media -- fixed,
@@ -41,9 +42,20 @@ var AutoinstallFiles = []AutoinstallFile{
 
 // AutoinstallFilesFor is a release's hooks: Mavericks' AutoinstallFiles,
 // or for "snowleopard" the same three with minstallconfig.xml in /etc,
-// where 10A432's /etc/rc.install looks for it (MEASURED 2026-10-04).
+// where 10A432's /etc/rc.install looks for it (MEASURED 2026-10-04), or
+// for "mojave" its own hook, which runs startosinstall (MEASURED
+// 2026-11-29): 10.14's installer reads no minstallconfig.xml or
+// OSInstall.collection of ours. 10.9's hook goes beside it, in the media's
+// files, for its log follower and its refusal of logins, which the 10.14
+// hook runs.
 // WriteTar names the release's TargetVolume in them.
 func AutoinstallFilesFor(release string) []AutoinstallFile {
+	if release == "mojave" {
+		return []AutoinstallFile{
+			{"mojave/autoinstall.sh", "private/etc/rc.cdrom.local", 0o755},
+			{"autoinstall.sh", MojaveFilesDir + "/autoinstall-common.sh", 0o755},
+		}
+	}
 	if release != "snowleopard" {
 		return AutoinstallFiles
 	}
@@ -58,11 +70,15 @@ func AutoinstallFilesFor(release string) []AutoinstallFile {
 
 // TargetVolume is the name of the volume a release installs onto, which
 // the installed disk carries for good, as Finder and diskutil show it:
-// "Snow Leopard" for "snowleopard", and "Mavericks", as
+// "Snow Leopard" for "snowleopard", "Mojave" for "mojave", which its hook
+// names itself, and "Mavericks", as
 // assets/guest/autoinstall/ names it, for 10.9.
 func TargetVolume(release string) string {
-	if release == "snowleopard" {
+	switch release {
+	case "snowleopard":
 		return "Snow Leopard"
+	case "mojave":
+		return "Mojave"
 	}
 	return assetVolume
 }
@@ -105,10 +121,30 @@ func nameVolume(source string, data []byte, volume string) ([]byte, error) {
 
 // Injectables is what a build adds to the media beyond Apple's files.
 type Injectables struct {
-	Release      string // "" or "mavericks", or "snowleopard": where the hooks go, and the volume they name
+	Release      string // "" or "mavericks", "snowleopard" or "mojave": where the hooks go, and the volume they name
 	Autoinstall  bool
-	FirstbootPkg string   // installed by the OS installer, listed in OSInstall.collection
+	FirstbootPkg string   // installed by the OS installer: listed in OSInstall.collection, or 10.14's startosinstall --installpackage
 	ExtraPkgs    []string // carried beside it, NOT listed: firstboot.sh installs them
+	// InstallerDir is 10.14's alone: mojave-installer's directory of
+	// Apple's files, carried under MojaveFilesDir/installer for the hook
+	// to assemble the installer from.
+	InstallerDir string
+	// InstallerFiles are the names in InstallerDir that are carried, and
+	// only those: the pinned files. The directory also holds the store's
+	// own markers ("complete", "inputs"), which are not Apple's.
+	InstallerFiles []string
+}
+
+// MojaveFilesDir is where 10.14's media carries the installer's files and
+// our packages, at the root of the volume, apart from Apple's own paths.
+const MojaveFilesDir = "guest-macosx"
+
+// pkgDir is where the media carries the packages.
+func (in Injectables) pkgDir() string {
+	if in.Release == "mojave" {
+		return MojaveFilesDir + "/"
+	}
+	return "System/Installation/Packages/"
 }
 
 var tarTime = time.Unix(0, 0)
@@ -131,7 +167,7 @@ func (in Injectables) packages() (map[string]string, error) {
 	for _, e := range in.ExtraPkgs {
 		base := filepath.Base(e)
 		if prev, dup := pkgs[base]; dup {
-			return nil, fmt.Errorf("%s and %s would both be System/Installation/Packages/%s on the media", prev, e, base)
+			return nil, fmt.Errorf("%s and %s would both be %s%s on the media", prev, e, in.pkgDir(), base)
 		}
 		pkgs[base] = e
 	}
@@ -149,6 +185,9 @@ func (in Injectables) WriteTar(w io.Writer, log func(string, ...any)) error {
 	if !in.Enabled() {
 		return tw.Close()
 	}
+	if in.InstallerDir != "" && in.Release != "mojave" {
+		return fmt.Errorf("an installer directory is 10.14's alone, not %q's", in.Release)
+	}
 	pkgs, err := in.packages()
 	if err != nil {
 		return err
@@ -163,6 +202,29 @@ func (in Injectables) WriteTar(w io.Writer, log func(string, ...any)) error {
 		}
 		if log != nil {
 			log("  %s (%o, %d bytes)", name, mode, len(data))
+		}
+		return nil
+	}
+	// addFile streams a file: 10.14's installer files are 6.5 GB.
+	addFile := func(name, path string) error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: st.Size(),
+			ModTime: tarTime, Typeflag: tar.TypeReg, Format: tar.FormatPAX}); err != nil {
+			return err
+		}
+		if _, err := io.Copy(tw, f); err != nil {
+			return err
+		}
+		if log != nil {
+			log("  %s (%o, %d bytes)", name, 0o644, st.Size())
 		}
 		return nil
 	}
@@ -193,12 +255,24 @@ func (in Injectables) WriteTar(w io.Writer, log func(string, ...any)) error {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		data, err := os.ReadFile(pkgs[n])
-		if err != nil {
+		if err := addFile(in.pkgDir()+n, pkgs[n]); err != nil {
 			return err
 		}
-		if err := add("System/Installation/Packages/"+n, 0o644, data); err != nil {
-			return err
+	}
+	if in.InstallerDir != "" {
+		if len(in.InstallerFiles) == 0 {
+			return fmt.Errorf("%s: no installer files named to carry from it", in.InstallerDir)
+		}
+		names := append([]string(nil), in.InstallerFiles...)
+		sort.Strings(names)
+		for _, name := range names {
+			p := filepath.Join(in.InstallerDir, name)
+			if !config.RegularFile(p) {
+				return fmt.Errorf("%s: missing, or not a regular file: the installer directory lacks a pinned file", p)
+			}
+			if err := addFile(MojaveFilesDir+"/installer/"+name, p); err != nil {
+				return err
+			}
 		}
 	}
 	return tw.Close()

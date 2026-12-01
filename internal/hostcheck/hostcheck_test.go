@@ -143,3 +143,28 @@ func TestAnotherOSSaysTheBuildNeedsLinuxAndProbesNothing(t *testing.T) {
 		}
 	}
 }
+
+// TestHostcheckMojaveNeedsPopcnt: under KVM the guest runs the host's
+// instructions, and 10.14 needs SSE4.2 and POPCNT; a mojave build on a
+// host without either is refused up front, naming the flag, rather than
+// hanging at the guest's boot. 10.9's and 10.6's builds do not ask.
+func TestHostcheckMojaveNeedsPopcnt(t *testing.T) {
+	const withBoth = "processor\t: 0\nvendor_id\t: GenuineIntel\nflags\t\t: fpu vmx sse4_2 popcnt\n"
+	if err := CheckHostFor(fake(t, withBoth, true, true), "mojave"); err != nil {
+		t.Fatalf("CheckHostFor(mojave) on a host with both = %v, want nil", err)
+	}
+	for cpu, missing := range map[string]string{
+		intelCPU: "popcnt",
+		"processor\t: 0\nvendor_id\t: AuthenticAMD\nflags\t\t: fpu svm popcnt\n": "sse4_2",
+	} {
+		err := CheckHostFor(fake(t, cpu, true, true), "mojave")
+		if err == nil || !strings.Contains(err.Error(), missing) || !strings.Contains(err.Error(), "10.14") {
+			t.Errorf("CheckHostFor(mojave) without %s = %v, want an error naming %s and 10.14", missing, err, missing)
+		}
+	}
+	for _, rel := range []string{"", "snowleopard"} {
+		if err := CheckHostFor(fake(t, intelCPU, true, true), rel); err != nil {
+			t.Errorf("CheckHostFor(%q) on a host without popcnt = %v, want nil: only 10.14 needs it", rel, err)
+		}
+	}
+}

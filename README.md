@@ -1,6 +1,7 @@
 # Packer builder for old Mac OS X VMs
 
-Build a VM image, unattended, of Mac OS X 10.9 Mavericks or 10.6 Snow Leopard.
+Build a VM image, unattended, of Mac OS X 10.9 Mavericks, 10.6 Snow Leopard
+or macOS 10.14 Mojave.
 
 The image, and any box made from it, contain Apple's operating system.
 Never publish either one.
@@ -95,6 +96,22 @@ packer init .
 packer build -var installer=/path/to/your/dvd-image .
 ```
 
+### Mojave
+
+The build fetches Apple's 10.14.6 installer from Apple's software catalogue
+into your cache, and never republishes it. Your host's CPU needs SSE4.2 and
+POPCNT, which the build checks before it starts.
+
+To produce 10.14.6 with Security Update 2021-005 (`-var updates=none` for
+10.14.6 as it shipped):
+
+```sh
+packer init .
+packer build .
+```
+
+Apple's OpenSSH 7.9 stays; the family's OpenSSH is 10.9's alone.
+
 ### Watch a build
 
 A build runs headless. To see its screen, add `-var headless=false` to the
@@ -105,6 +122,7 @@ for the window; left empty it is `gtk`:
 packer build -var headless=false .                                         # Mavericks
 packer build -var headless=false -var base_box=mavericks-base .            # Aqua Transport
 packer build -var headless=false -var installer=/path/to/your/dvd-image .  # Snow Leopard
+packer build -var headless=false .                                         # Mojave
 packer build -var headless=false -var display=sdl .                        # another backend
 ```
 
@@ -122,6 +140,7 @@ vagrant plugin install vagrant-qemu
 vagrant box add --name mavericks output/mavericks-10.9.5-libvirt.box
 # or: vagrant box add --name mavericks output/mavericks-10.9.5-aquatransport-libvirt.box
 # or: vagrant box add --name snowleopard output/snowleopard-10.6-libvirt.box
+# or: vagrant box add --name mojave output/mojave-10.14.6-libvirt.box
 mkdir ~/mavericks-vm
 cd ~/mavericks-vm
 vagrant init mavericks
@@ -182,7 +201,9 @@ when it is not. Under KVM a level is what the guest is *told*: `none` makes
 the AVX family fault, but on a host with AVX2 every other instruction above
 a level still runs (`docs/decisions/0009`). Snow Leopard has no levels
 measured, so its box warns that it ignores `GUEST_MACOSX_CPU_ISA`, and
-boots its build's own CPU.
+boots its build's own CPU. A Mojave box takes all three levels, 10.9's
+lines, with `none` given POPCNT, which 10.14 needs; `avx` and `avx2` have
+not been booted on 10.14 yet.
 
 The window takes a keyboard and a pointer, on both releases. The pointer
 is a USB tablet, so the window needs no grab. It is not one to one: Apple's
@@ -191,6 +212,35 @@ HID driver trims 15% off each axis of an absolute pointer
 guest's pointer lands about 1.18 times as far from the centre of the
 screen as the host's, and reaches each edge a little before the host's
 pointer leaves the window (`docs/decisions/0035`).
+
+## What each box can do
+
+Each box names, on a line of its Vagrantfile, the capabilities it keeps:
+promises a person or a job can rely on. The boot gate holds the box to
+each one it names, and to a floor every box keeps: it never hangs or
+panics, and it comes back from every boot, restart and shutdown. A box
+that does not name a capability does not promise it; what the gate finds
+there is kept and listed as a known issue, not hidden
+(`docs/decisions/0050`). The list is `lib/capabilities.tsv`.
+
+| Capability | Promise | Mavericks | Mavericks with Aqua Transport | Snow Leopard | Mojave |
+| --- | --- | --- | --- | --- | --- |
+| `ssh` | log in over SSH as the box user | ✓ | ✓ | ✓ | ✓ |
+| `modern-ssh` | plain ssh and vagrant ssh work, no legacy algorithms re-enabled | ✓ | ✓ | — | ✓ |
+| `sudo` | a script runs root commands without a password | ✓ | ✓ | ✓ | ✓ |
+| `security-updates` | the release's last security update is installed | ✓ | ✓ | ✓ | ✓ |
+| `quiet-diagnostics` | no crash reports beyond the allowlist | ✓ | ✓ | ✓ | — |
+| `prompt-shutdown` | shuts down in seconds at any uptime | ✓ | ✓ | ✓ | — |
+| `distinct-identity` | its own host UUID and MAC | ✓ | ✓ | ✓ | — |
+| `outbound-tls` | modern TLS to today's servers | — | ✓ | — | — |
+
+Two are yours to choose when you build: `updates = "none"` leaves out the
+updates, and with them `security-updates`; the Aqua Transport layer adds
+`outbound-tls` to Mavericks. Mojave's shutdowns within about two minutes
+of its boot can stall for up to 40 seconds, the first of its known issues
+(`docs/decisions/0050`); it has not yet been measured for the others it
+lacks. To have the gate refuse a box that lacks what you need, before it
+boots: `bin/gate.sh --needs prompt-shutdown,outbound-tls`.
 
 ## Known limits
 
@@ -209,11 +259,11 @@ pointer leaves the window (`docs/decisions/0035`).
 it, boots the box, and checks inside the guest that it runs the checkout's
 boot stack (OpenCore, Lilu, VirtualSMC), that it is healthy, and that it
 comes back from restarts; then it shuts the box down. It does that for
-Mavericks and then for Snow Leopard, because the firmware and boot stack
-are both releases', so it needs your Snow Leopard disc image. It needs
+Mavericks, then Snow Leopard, then Mojave, because the firmware and boot
+stack are every release's, so it needs your Snow Leopard disc image. It needs
 60 GiB free and an accelerator, and only KVM is tested (`--accel hvf` and
 `--accel nvmm` are accepted, and say they are untested). It takes a
-while: on a 12-CPU host the default run (both releases, 10 restarts each,
+while: on a 12-CPU host a run of 10.9 and 10.6 (10 restarts each,
 a fresh Apple download each) took 90 minutes (5,425 s: Mavericks 3,304 s,
 Snow Leopard 2,121 s; MEASURED 2026-11-01, N 1), and a Mavericks-only run 45 to 54 minutes (2,675 to 3,265
 s, N 5; its base build 1,852 to 2,431 s, the Aqua Transport layer 336 to 348
@@ -227,21 +277,27 @@ bin/gate.sh --installer /path/to/your/dvd-image
 Without `--installer` it refuses, and says how to go on. The other options
 are `--work-dir` (default below), `--evidence-dir` (default `evidence/` in
 the work directory), `--restarts` (10), `--packer-cache` (default a fresh
-one in the work directory) and `--ssh-port` (2223, which must be free). To
+one in the work directory), `--ssh-port` (2223, which must be free) and
+`--needs` (capabilities the box must name, above). To
 gate one release on purpose:
 
 ```sh
 bin/gate.sh --release 10.9                                       # Mavericks: the base and Aqua Transport
 bin/gate.sh --release 10.6 --installer /path/to/your/dvd-image   # Snow Leopard 10.6.8
+bin/gate.sh --release 10.14                                      # Mojave 10.14.6, from Apple
 ```
 
 The verdict is the first line of `evidence/summary.md` under the work
 directory (`${MAVERICKS_BUILD_ROOT:-${TMPDIR:-/tmp}/mm-build}/gate` by
-default). It passes only when both releases pass, and each release's own
-evidence and verdict are in `evidence/10.9/` and `evidence/10.6/`. A Snow
-Leopard run has no Aqua Transport layer to build or to reach the network
-with, so it marks those two steps not applicable, saying why
-(`docs/decisions/0014`), and runs every other check as Mavericks does. The
+default). It passes only when every release passes, and each release's own
+evidence and verdict are in `evidence/10.9/`, `evidence/10.6/` and
+`evidence/10.14/`. A Snow Leopard or Mojave run has no Aqua Transport
+layer to build, so it marks that step not applicable, saying why
+(`docs/decisions/0014`), and runs every other check as Mavericks does.
+What its box does not name is a known issue when it fails, never a
+failure: `reach` on both (no `outbound-tls`), and on Mojave its crash and
+shutdown-stall reports and `host-uuid` too. The verdict names each known
+issue, and `summary.md` lists them with the box's capabilities. The
 evidence never holds an image, a box or your disc, and the gate reads the
 disc where it is. A build that fails after QEMU started also leaves, in the
 release's evidence directory under `build-base/` or `build-layer/`, what shows

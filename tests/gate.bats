@@ -103,6 +103,8 @@ case "$last" in
     started='==> qemu.mavericks-aquatransport: Starting VM, booting disk image' ;;
 */templates/snowleopard) which=base; src=snowleopard; box=snowleopard-10.6-libvirt.box
     started='==> qemu.snowleopard: Starting VM, booting from CD-ROM' ;;
+*/templates/mojave) which=base; src=mojave; box=mojave-10.14.6-libvirt.box
+    started='==> qemu.mojave: Starting VM, booting the Mojave installer' ;;
 *) echo "stub packer: unknown template $last" >&2; exit 2 ;;
 esac
 echo "qemu.$src: output will be in this color."
@@ -162,8 +164,16 @@ mkdir -p "output-$src" output "$STUB_DIR/box-$which"
 : > "output-$src/packer-$src"
 for f in box_0.img OVMF_CODE.fd OVMF_VARS.fd opencore.img; do echo "$which $f" > "$STUB_DIR/box-$which/$f"; done
 # the box's Vagrantfile names its release, as its template renders it (STUB_BOX_RELEASE: another)
-case $src in snowleopard) rel=10.6 ;; *) rel=10.9 ;; esac
+case $src in snowleopard) rel=10.6 ;; mojave) rel=10.14 ;; *) rel=10.9 ;; esac
 printf '# rendered by templates/%s\n# guest-macosx-release: %s\n' "$src" "${STUB_BOX_RELEASE:-$rel}" > "$STUB_DIR/box-$which/Vagrantfile"
+# and its capabilities, as its template renders them (docs/decisions/0050; STUB_BOX_CAPS: others)
+case $src in
+    snowleopard) caps='ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity' ;;
+    mojave) caps='ssh modern-ssh sudo security-updates' ;;
+    mavericks-aquatransport) caps='ssh modern-ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity outbound-tls' ;;
+    *) caps='ssh modern-ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity' ;;
+esac
+printf '# guest-macosx-capabilities: %s\n' "${STUB_BOX_CAPS:-$caps}" >> "$STUB_DIR/box-$which/Vagrantfile"
 tar -czf "output/$box" -C "$STUB_DIR/box-$which" .
 echo "serial: Mac OS X installer" > "output-$src-install.log"
 # what a real build leaves in the cache: Apple's media
@@ -241,6 +251,17 @@ boot)
     mkdir -p "$state"
     # the release, from the box's own line, as bin/gate-vm.sh records it
     sed -n 's/^# guest-macosx-release: //p' "$1/Vagrantfile" > "$state/release"
+    sed -n 's/^# guest-macosx-capabilities: //p' "$1/Vagrantfile" > "$state/capabilities"
+    printf 'GATE_NEEDS=%s\n' "${GATE_NEEDS:-}" >> "$STUB_LOG"
+    # as bin/gate-vm.sh: a box lacking what GATE_NEEDS names is refused, status 1
+    lacks=
+    for c in $(printf '%s\n' "${GATE_NEEDS:-}" | tr ',' ' '); do
+        case " $(cat "$state/capabilities") " in *" $c "*) ;; *) lacks="$lacks${lacks:+ }$c" ;; esac
+    done
+    if [ -n "$lacks" ]; then
+        echo "gate-vm: warning: the box ($1) lacks what this run needs: $lacks" >&2
+        exit 1
+    fi
     echo "serial: the guest booted" > "$state/serial.log"
     : > "$state/overlay.qcow2"
     echo "$$" > "$state/qemu.pid.stub"
@@ -290,6 +311,11 @@ ssh)
             : > "$STUB_DIR/hanging"
             [ -z "${STUB_HANG_IGNORE_TERM:-}" ] || trap '' TERM
             exec sleep 300
+        fi
+        if [ "$check:$n" = "${STUB_VM_KNOWN:-}" ] || [ "$check:$n" = "${STUB_VM_KNOWN2:-}" ]; then
+            echo "ok $check"
+            echo "known reports: diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall"
+            exit 0
         fi
         if [ "$check:$n" = "${STUB_VM_FAIL:-}" ]; then
             echo "ok os"
@@ -367,7 +393,7 @@ gate() {
 ALL="preflight plugin build-base build-layer varstore boot versions health reach host-uuid restart-1 restart-2 shutdown"
 
 # The steps a 10.6 run marks not applicable (bin/gate.sh's not_applicable).
-SL_NA="build-layer reach"
+SL_NA="build-layer"
 
 # [NA=<steps>] expect_rows <step> <result>: steps.tsv is every step in order, pass (or n/a, for
 # the steps in NA) before <step>, <result> at it, skip after it. With no arguments, every step
@@ -378,6 +404,7 @@ expect_rows() {
         if [ "$seen" = true ]; then want="$want$s skip"$'\n'
         elif [ "$s" = "${1:-}" ]; then want="$want$s $2"$'\n'; seen=true
         elif [[ " ${NA:-} " == *" $s "* ]]; then want="$want$s n/a"$'\n'
+        elif [[ " ${KNOWN:-} " == *" $s "* ]]; then want="$want$s known"$'\n'
         else want="$want$s pass"$'\n'
         fi
     done
@@ -1514,20 +1541,19 @@ sl_gate() {
     gate --release 10.6 --installer "$BATS_TEST_TMPDIR/disc.iso" "$@"
 }
 
-@test "10.6: the base from the user's disc, no layer; build-layer and reach not applicable, said why; the rest pass" {
+@test "10.6: the base from the user's disc, no layer; build-layer not applicable, said why; the rest pass" {
     sl_gate
     [ "$status" -eq 0 ]
     NA=$SL_NA expect_rows
     [ "$(note_of build-layer)" = "10.6 has no Aqua Transport layer yet (G5): the gate boots the base box" ]
-    [ "$(note_of reach)" = "10.6 has no TLS layer yet (G5): its curl, on OpenSSL 0.9.8, fails all three hosts with a TLS protocol-version alert (MEASURED 2026-10-29)" ]
-    [ "$(head -n 1 "$EV/summary.md")" = "Passed: every step that applies, 2 restarts; not applicable: build-layer, reach" ]
+    [ "$(head -n 1 "$EV/summary.md")" = "Passed: every step that applies, 2 restarts; not applicable: build-layer" ]
     grep -qxF "packer build -color=false -timestamp-ui -on-error=abort -var updates=security -var installer=$BATS_TEST_TMPDIR/disc.iso -var accelerator=kvm -var headless=true $REPO/templates/snowleopard (cwd $WORK/base) cache=$WORK/packer-cache plugins=$WORK/plugins" "$STUB_LOG"
     [ "$(grep -c '^packer build' "$STUB_LOG")" -eq 1 ]
     [ ! -e "$WORK/box-layer" ]
     grep -qxF "release: 10.6" "$EV/preflight.log"
 }
 
-@test "10.6: the base box's firmware and guest, the same checks but Aqua Transport's pin and reach, 10.6.8 (10K549)" {
+@test "10.6: the base box's firmware and guest, the same checks but Aqua Transport's pin, 10.6.8 (10K549)" {
     sl_gate
     [ "$status" -eq 0 ]
     grep -qxF "varstore $WORK/box-base $WORK/varstore" "$STUB_LOG"
@@ -1535,7 +1561,7 @@ sl_gate() {
     pins=$("$REPO/bin/gate-expected.sh" | awk '$1 != "aquatransport" { printf "%s ", $2 }')
     [ "$(grep -cxF "vm ssh $WORK/vm sh /Users/vagrant/gate/guest-checks.sh versions ${pins% }" "$STUB_LOG")" -eq 3 ]
     [ "$(grep -cxF "vm ssh $WORK/vm sh /Users/vagrant/gate/guest-checks.sh health /Users/vagrant/gate/crash-allowlist.tsv 10.6.8 10K549 crash hang panic spin diag shutdownStall" "$STUB_LOG")" -eq 3 ]
-    [ "$(grep -c "guest-checks.sh reach" "$STUB_LOG")" -eq 0 ]
+    [ "$(grep -cxF "vm ssh $WORK/vm sh /Users/vagrant/gate/guest-checks.sh reach" "$STUB_LOG")" -eq 3 ]
     [ "$(grep -cxF "vm ssh $WORK/vm sh /Users/vagrant/gate/guest-checks.sh host-uuid" "$STUB_LOG")" -eq 1 ]
     [ "$(grep -cxF "vm restart $WORK/vm" "$STUB_LOG")" -eq 2 ]
     grep -qxF "vm shutdown $WORK/vm" "$STUB_LOG"
@@ -1589,7 +1615,13 @@ sl_gate() {
         [ "$status" -eq 2 ] || { echo "$args: $status"; false; }
     done
     run "$SCRIPT" --release 10.4
-    [[ "$output" == *"--release wants both, 10.9 or 10.6 (got 10.4)"* ]] || false
+    [[ "$output" == *"--release wants all, 10.9, 10.6 or 10.14 (got 10.4)"* ]] || false
+    run "$SCRIPT" --release both
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--release both is --release all now: 10.9, 10.6 and 10.14"* ]] || false
+    run "$SCRIPT" --release 10.14 --installer "$BATS_TEST_TMPDIR/disc.iso"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--installer is for 10.6: not for --release 10.14"* ]] || false
     run "$SCRIPT" --release 10.6
     [[ "$output" == *"--release 10.6 needs --installer, your own retail 10.6 install disc image"* ]] || false
     run "$SCRIPT" --release 10.9 --installer "$BATS_TEST_TMPDIR/disc.iso"
@@ -1610,7 +1642,36 @@ sl_gate() {
     [ ! -e "$EV/guest/system-launchd-pid1.crash" ]
 }
 
-# --- both releases: a plain bin/gate.sh (R52) ---
+# --- 10.14 (--release 10.14) ---
+
+@test "10.14: the base from Apple's catalogue, no layer, no disc; build-layer not applicable, said why; 10.14.6 (18G9323)" {
+    gate --release 10.14
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    NA=build-layer expect_rows
+    [ "$(note_of build-layer)" = "10.14 has no Aqua Transport layer: the gate boots the base box" ]
+    [ "$(head -n 1 "$EV/summary.md")" = "Passed: every step that applies, 2 restarts; not applicable: build-layer" ]
+    grep -qxF "packer build -color=false -timestamp-ui -on-error=abort -var updates=security -var accelerator=kvm -var headless=true $REPO/templates/mojave (cwd $WORK/base) cache=$WORK/packer-cache plugins=$WORK/plugins" "$STUB_LOG"
+    [ "$(grep -c '^packer build' "$STUB_LOG")" -eq 1 ]
+    grep -qxF "vm boot $WORK/vm $WORK/box-base" "$STUB_LOG"
+    # QEMU's SMC, not VirtualSMC: Lilu and VirtualSMC are held absent (docs/decisions/0048)
+    oc=$("$REPO/bin/gate-expected.sh" | awk '$1 == "opencore" { print $2 }')
+    [ "$(grep -cxF "vm ssh $WORK/vm sh /Users/vagrant/gate/guest-checks.sh versions $oc absent absent" "$STUB_LOG")" -eq 3 ]
+    [ "$(grep -cxF "vm ssh $WORK/vm sh /Users/vagrant/gate/guest-checks.sh health /Users/vagrant/gate/crash-allowlist.tsv 10.14.6 18G9323 sip:enabled appearance:Light known:crash hang panic spin diag known:shutdownStall" "$STUB_LOG")" -eq 3 ]
+    [ "$(cat "$EV/release.txt")" = 10.14 ]
+    [ "$(cat "$EV/capabilities.txt")" = "ssh modern-ssh sudo security-updates" ]
+}
+
+@test "10.14: its stall reports and a failing reach are known, never a fail; a panic still fails" {
+    STUB_VM_KNOWN=health:2 STUB_VM_FAIL=reach:1 gate --release 10.14
+    [ "$status" -eq 0 ]
+    NA=build-layer KNOWN="reach restart-1" expect_rows
+    again
+    STUB_VM_FAIL=health:2 STUB_VM_FAIL_LINE="FAIL reports: Kernel_2026-10-12-101600_host.panic" gate --release 10.14
+    [ "$status" -eq 1 ]
+    NA=build-layer expect_rows restart-1 fail
+}
+
+# --- every release: a plain bin/gate.sh (R52) ---
 
 # both [args...]: bin/gate.sh with no --release, the stand-in disc unless args say otherwise
 both() {
@@ -1618,43 +1679,46 @@ both() {
     run "$SCRIPT" --work-dir "$WORK" --restarts 2 --ssh-port "$PORT" "$@"
 }
 
-@test "both: a plain bin/gate.sh with no disc refuses, naming both ways on, and nothing runs" {
+@test "all: a plain bin/gate.sh with no disc refuses, naming both ways on, and nothing runs" {
     both
     [ "$status" -eq 2 ]
-    [[ "$output" == *"a plain gate.sh gates both releases, 10.9 then 10.6, and 10.6 needs your own retail 10.6 install disc: pass --installer <disc image>, or gate one release on purpose with --release 10.9 or --release 10.6 --installer <disc image>"* ]] || false
+    [[ "$output" == *"a plain gate.sh gates every release, 10.9, 10.6 then 10.14, and 10.6 needs your own retail 10.6 install disc: pass --installer <disc image>, or gate one release on purpose with --release 10.9, --release 10.14 or --release 10.6 --installer <disc image>"* ]] || false
     [ ! -e "$EV" ]
     [ ! -s "$STUB_LOG" ]
 }
 
-@test "both: 10.9 then 10.6, each with its own evidence, steps and verdict; the combined verdict passes when both do" {
+@test "all: 10.9, 10.6 then 10.14, each with its own evidence, steps and verdict; the combined verdict passes when every one does" {
     both --installer "$BATS_TEST_TMPDIR/disc.iso"
     [ "$status" -eq 0 ]
     EV=$WORK/evidence/10.9 expect_rows
     EV=$WORK/evidence/10.6 NA=$SL_NA expect_rows
+    EV=$WORK/evidence/10.14 NA=build-layer expect_rows
     [ "$(cat "$WORK/evidence/10.9/release.txt")" = 10.9 ]
     [ "$(cat "$WORK/evidence/10.6/release.txt")" = 10.6 ]
+    [ "$(cat "$WORK/evidence/10.14/release.txt")" = 10.14 ]
     [ "$(head -n 1 "$WORK/evidence/10.9/summary.md")" = "Passed: every step, 2 restarts" ]
-    [ "$(head -n 1 "$WORK/evidence/10.6/summary.md")" = "Passed: every step that applies, 2 restarts; not applicable: build-layer, reach" ]
-    [ "$(head -n 1 "$WORK/evidence/summary.md")" = "Passed: both releases -- 10.9: Passed: every step, 2 restarts; 10.6: Passed: every step that applies, 2 restarts; not applicable: build-layer, reach" ]
+    [ "$(head -n 1 "$WORK/evidence/10.6/summary.md")" = "Passed: every step that applies, 2 restarts; not applicable: build-layer" ]
+    [ "$(head -n 1 "$WORK/evidence/summary.md")" = "Passed: every release -- 10.9: Passed: every step, 2 restarts; 10.6: Passed: every step that applies, 2 restarts; not applicable: build-layer; 10.14: Passed: every step that applies, 2 restarts; not applicable: build-layer" ]
     grep -qxF "## 10.9 (exit 0)" "$WORK/evidence/summary.md"
     grep -qxF "## 10.6 (exit 0)" "$WORK/evidence/summary.md"
+    grep -qxF "## 10.14 (exit 0)" "$WORK/evidence/summary.md"
     [ ! -e "$WORK/evidence/steps.tsv" ]
-    # in that order: 10.9's base and layer, then 10.6's base
-    [ "$(grep '^packer build' "$STUB_LOG" | sed 's/.*templates\/\([a-z-]*\) .*/\1/' | tr '\n' ' ')" = "mavericks mavericks-aquatransport snowleopard " ]
-    [[ "$output" == *"Passed: both releases"* ]] || false
-    # --release both says the same thing
+    # in that order: 10.9's base and layer, then 10.6's base, then 10.14's
+    [ "$(grep '^packer build' "$STUB_LOG" | sed 's/.*templates\/\([a-z-]*\) .*/\1/' | tr '\n' ' ')" = "mavericks mavericks-aquatransport snowleopard mojave " ]
+    [[ "$output" == *"Passed: every release"* ]] || false
+    # --release all says the same thing
     rm -f "$STUB_DIR"/count.*
-    both --release both --installer "$BATS_TEST_TMPDIR/disc.iso"
+    both --release all --installer "$BATS_TEST_TMPDIR/disc.iso"
     [ "$status" -eq 0 ]
 }
 
-@test "both: one release failing fails the combined verdict, and the other release still runs" {
+@test "all: one release failing fails the combined verdict, and the other release still runs" {
     # the stand-in counts checks across both runs: versions' first call is 10.9's
     STUB_VM_FAIL=versions:1 both --installer "$BATS_TEST_TMPDIR/disc.iso"
     [ "$status" -eq 1 ]
     EV=$WORK/evidence/10.9 expect_rows versions fail
     EV=$WORK/evidence/10.6 NA=$SL_NA expect_rows
-    [[ "$(head -n 1 "$WORK/evidence/summary.md")" == "Not passed: 10.9: Failed: versions -- "*"; 10.6: Passed: every step that applies, 2 restarts; not applicable: build-layer, reach" ]] || false
+    [[ "$(head -n 1 "$WORK/evidence/summary.md")" == "Not passed: 10.9: Failed: versions -- "*"; 10.6: Passed: every step that applies, 2 restarts; not applicable: build-layer; 10.14: Passed: "* ]] || false
     rm -f "$STUB_DIR"/count.*
     # host-uuid runs once a release: its second call is 10.6's
     STUB_VM_FAIL=host-uuid:2 both --installer "$BATS_TEST_TMPDIR/disc.iso"
@@ -1665,21 +1729,22 @@ both() {
     grep -qxF "## 10.6 (exit 1)" "$WORK/evidence/summary.md"
 }
 
-@test "both: a release that could not run is no pass either: status 3 when nothing failed" {
+@test "all: a release that could not run is no pass either: status 3 when nothing failed" {
     STUB_VM_BOOT_RC=3 both --installer "$BATS_TEST_TMPDIR/disc.iso"
     [ "$status" -eq 3 ]
-    [[ "$(head -n 1 "$WORK/evidence/summary.md")" == "Not passed: 10.9: No clear regression: CI itself failed at boot -- "*"; 10.6: No clear regression: CI itself failed at boot -- "* ]] || false
+    [[ "$(head -n 1 "$WORK/evidence/summary.md")" == "Not passed: 10.9: No clear regression: CI itself failed at boot -- "*"; 10.6: No clear regression: CI itself failed at boot -- "*"; 10.14: No clear regression: CI itself failed at boot -- "* ]] || false
 }
 
-@test "both: --evidence-dir holds each release's evidence beside the combined summary" {
+@test "all: --evidence-dir holds each release's evidence beside the combined summary" {
     both --installer "$BATS_TEST_TMPDIR/disc.iso" --evidence-dir "$BATS_TEST_TMPDIR/ev"
     [ "$status" -eq 0 ]
     [ -f "$BATS_TEST_TMPDIR/ev/10.9/steps.tsv" ]
     [ -f "$BATS_TEST_TMPDIR/ev/10.6/steps.tsv" ]
-    [[ "$(head -n 1 "$BATS_TEST_TMPDIR/ev/summary.md")" == "Passed: both releases -- "* ]] || false
+    [ -f "$BATS_TEST_TMPDIR/ev/10.14/steps.tsv" ]
+    [[ "$(head -n 1 "$BATS_TEST_TMPDIR/ev/summary.md")" == "Passed: every release -- "* ]] || false
 }
 
-@test "both: interrupted during 10.9, its run stops as ever, 10.6 never starts, and the verdict says so" {
+@test "all: interrupted during 10.9, its run stops as ever, 10.6 never starts, and the verdict says so" {
     [ -n "$REAL_PYTHON3" ] || skip "needs python3 to start the gate with SIGINT at its default"
     : > "$BATS_TEST_TMPDIR/disc.iso"
     env STUB_VM_HANG=health:1 "$REAL_PYTHON3" -c 'import os, signal, sys
@@ -1695,10 +1760,11 @@ os.execv(sys.argv[1], sys.argv[1:])' "$SCRIPT" --installer "$BATS_TEST_TMPDIR/di
     [ "$(EV=$WORK/evidence/10.9 note_of health)" = interrupted ]
     [ ! -e "$WORK/evidence/10.6/steps.tsv" ]
     [ "$(grep -c 'templates/snowleopard' "$STUB_LOG")" -eq 0 ]
-    [ "$(head -n 1 "$WORK/evidence/summary.md")" = "Not passed: 10.9: No clear regression: CI itself failed at health -- interrupted; 10.6: did not run (interrupted)" ]
+    [ "$(head -n 1 "$WORK/evidence/summary.md")" = "Not passed: 10.9: No clear regression: CI itself failed at health -- interrupted; 10.6: did not run (interrupted); 10.14: did not run (interrupted)" ]
     # the 10.9 run's own status, never the 143 of the wait the signal cut short
     grep -qxF "## 10.9 (exit 3)" "$WORK/evidence/summary.md"
     grep -qxF "## 10.6 (did not run)" "$WORK/evidence/summary.md"
+    grep -qxF "## 10.14 (did not run)" "$WORK/evidence/summary.md"
     run kill -0 "$(cat "$STUB_DIR/hang.pid")"
     [ "$status" -ne 0 ]
 }
@@ -1715,7 +1781,7 @@ os.execv(sys.argv[1], sys.argv[1:])' "$SCRIPT" --installer "$BATS_TEST_TMPDIR/di
     for d in evidence packer-cache base; do
         mkdir -p "$WORK/$d"
         echo disc > "$WORK/$d/disc.iso"
-        for r in 10.6 both; do
+        for r in 10.6 all; do
             run "$SCRIPT" --work-dir "$WORK" --release "$r" --installer "$WORK/$d/disc.iso" --ssh-port "$PORT"
             [ "$status" -eq 2 ] || { echo "$d $r: $status $output"; false; }
             [[ "$output" == *"--installer $WORK/$d/disc.iso is inside the work dir $WORK, which the gate removes things in; keep your disc elsewhere"* ]] || false
@@ -1744,13 +1810,13 @@ os.execv(sys.argv[1], sys.argv[1:])' "$SCRIPT" --installer "$BATS_TEST_TMPDIR/di
     grep -q -- "-var installer=$(cd "$BATS_TEST_TMPDIR/elsewhere" && pwd -P)/real.iso " "$STUB_LOG"
 }
 
-@test "both: a signal as a release's run starts, before the gate knows its pid, still stops that run" {
+@test "all: a signal as a release's run starts, before the gate knows its pid, still stops that run" {
     : > "$BATS_TEST_TMPDIR/disc.iso"
     STUB_VM_HANG=health:1 GUEST_MACOSX_GATE_TEST_SIGNAL_AT_START=10.9 both --installer "$BATS_TEST_TMPDIR/disc.iso"
     [ "$status" -eq 3 ]
     [ ! -e "$WORK/evidence/10.6/steps.tsv" ]
     # the 10.9 run was stopped, never left to hang to its end: no row of it is a pass after the signal
-    [[ "$(head -n 1 "$WORK/evidence/summary.md")" == "Not passed: 10.9: "*"; 10.6: did not run (interrupted)" ]] || false
+    [[ "$(head -n 1 "$WORK/evidence/summary.md")" == "Not passed: 10.9: "*"; 10.6: did not run (interrupted); 10.14: did not run (interrupted)" ]] || false
     [ ! -e "$STUB_DIR/hanging" ] || { run kill -0 "$(cat "$STUB_DIR/hang.pid")"; [ "$status" -ne 0 ]; }
     [ "$(grep -c '^vm restart' "$STUB_LOG")" -eq 0 ]
 }
@@ -1761,11 +1827,127 @@ os.execv(sys.argv[1], sys.argv[1:])' "$SCRIPT" --installer "$BATS_TEST_TMPDIR/di
     ln -s ../disc.iso "$WORK/base/sub/y"
     ln -s "$WORK/base/sub" "$BATS_TEST_TMPDIR/out/sym"
     echo decoy > "$BATS_TEST_TMPDIR/out/disc.iso"
-    for r in 10.6 both; do
+    for r in 10.6 all; do
         run "$SCRIPT" --work-dir "$WORK" --release "$r" --installer "$BATS_TEST_TMPDIR/out/sym/y" --ssh-port "$PORT"
         [ "$status" -eq 2 ] || { echo "$r: $status $output"; false; }
         [[ "$output" == *"--installer $WORK/base/disc.iso is inside the work dir"* ]] || false
     done
     [ "$(cat "$WORK/base/disc.iso")" = disc ]
     [ ! -s "$STUB_LOG" ]
+}
+
+# --- capabilities (docs/decisions/0050) ---
+
+# again: a second gate run in one test, its stand-in's call counts from zero
+again() { rm -f "$STUB_DIR"/count.*; }
+
+@test "capabilities: the box's are kept in the evidence, and the summary names them" {
+    gate
+    [ "$status" -eq 0 ]
+    [ "$(cat "$EV/capabilities.txt")" = "ssh modern-ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity outbound-tls" ]
+    grep -qxF "Capabilities: ssh modern-ssh sudo security-updates quiet-diagnostics prompt-shutdown distinct-identity outbound-tls" "$EV/summary.md"
+}
+
+@test "capabilities: health holds a box to crash and shutdownStall reports only when it declares quiet-diagnostics and prompt-shutdown" {
+    gate
+    [ "$status" -eq 0 ]
+    [ "$(grep -c "guest-checks.sh health .* crash hang panic spin diag shutdownStall$" "$STUB_LOG")" -eq 3 ]
+    again
+    STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' gate
+    [ "$status" -eq 0 ]
+    [ "$(grep -c "guest-checks.sh health .* known:crash hang panic spin diag known:shutdownStall$" "$STUB_LOG")" -eq 3 ]
+}
+
+@test "capabilities: a box without prompt-shutdown passes with a shutdownStall, its step known, listed under Known issues" {
+    STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_KNOWN=health:2 gate
+    [ "$status" -eq 0 ]
+    KNOWN=restart-1 expect_rows
+    [ "$(note_of restart-1)" = "restart 1 of 2: health known -- known reports: diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall" ]
+    [[ "$(head -n 1 "$EV/summary.md")" == "Passed: every step that applies, 2 restarts; known issues: restart-1"* ]] || { head -n 3 "$EV/summary.md"; false; }
+    grep -q "^## Known issues" "$EV/summary.md"
+}
+
+@test "capabilities: reach and host-uuid failing on a box that does not declare outbound-tls or distinct-identity are known, not fail" {
+    STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_FAIL=reach:1 gate
+    [ "$status" -eq 0 ]
+    KNOWN=reach expect_rows
+    [ "$(note_of reach)" = "known: reach: the stand-in failed call 1" ]
+    again
+    STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_FAIL=host-uuid:1 gate
+    [ "$status" -eq 0 ]
+    KNOWN=host-uuid expect_rows
+    again
+    STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_FAIL=reach:2 gate
+    [ "$status" -eq 0 ]
+    KNOWN=restart-1 expect_rows
+    [ "$(note_of restart-1)" = "restart 1 of 2: reach known -- known: reach: the stand-in failed call 2" ]
+}
+
+@test "capabilities: a box that declares them fails on them as before, on 10.9 and on 10.6" {
+    STUB_VM_FAIL=reach:1 gate
+    [ "$status" -eq 1 ]
+    expect_rows reach fail
+    again
+    STUB_VM_FAIL=host-uuid:1 sl_gate
+    [ "$status" -eq 1 ]
+    NA=$SL_NA expect_rows host-uuid fail
+    again
+    STUB_VM_FAIL=health:2 gate
+    [ "$status" -eq 1 ]
+    expect_rows restart-1 fail
+}
+
+@test "capabilities: 10.6 declares no outbound-tls, so its failing reach is known" {
+    STUB_VM_FAIL=reach:1 sl_gate
+    [ "$status" -eq 0 ]
+    NA=$SL_NA KNOWN=reach expect_rows
+}
+
+@test "capabilities: a failure after a known step is still the verdict" {
+    STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_FAIL=reach:1 STUB_VM_SHUTDOWN_RC=1 gate
+    [ "$status" -eq 1 ]
+    KNOWN=reach expect_rows shutdown fail
+}
+
+@test "--needs: the names reach bin/gate-vm.sh's boot as GATE_NEEDS; one nobody knows is a usage error" {
+    gate --needs outbound-tls,prompt-shutdown
+    [ "$status" -eq 0 ]
+    grep -qxF "GATE_NEEDS=outbound-tls,prompt-shutdown" "$STUB_LOG"
+    again
+    gate --needs teleport
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--needs names capability 'teleport'; the gate knows "*" or outbound-tls"* ]] || { echo "$output"; false; }
+}
+
+@test "--needs: a 10.6 box lacking outbound-tls fails at boot, naming it, and nothing is checked" {
+    sl_gate --needs outbound-tls,sudo
+    [ "$status" -eq 1 ]
+    NA=$SL_NA expect_rows boot fail
+    [[ "$(note_of boot)" == *"lacks what this run needs: outbound-tls"* ]] || { note_of boot; false; }
+    [ "$(grep -c "guest-checks.sh" "$STUB_LOG")" -eq 0 ]
+}
+
+@test "capabilities: a hang or lost SSH during a check the box does not promise is still a fail: the floor" {
+    for rc in 124 255; do
+        again
+        STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_FAIL=reach:1 STUB_VM_FAIL_RC=$rc gate
+        [ "$status" -eq 1 ] || { echo "$rc: $output"; false; }
+        expect_rows reach fail
+        again
+        STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_FAIL=host-uuid:1 STUB_VM_FAIL_RC=$rc gate
+        [ "$status" -eq 1 ]
+        expect_rows host-uuid fail
+    done
+}
+
+@test "capabilities: a passing run with known issues keeps the guest's reports, fetched while it runs" {
+    STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_KNOWN=health:2 gate
+    [ "$status" -eq 0 ]
+    [ "$(cat "$EV/guest/system-diskarbitrationd,ManagedClient_2026-10-13-101842_mavericks.shutdownStall")" = "stall text" ]
+}
+
+@test "capabilities: a known report is listed once, where it first appeared, not again on every later restart" {
+    STUB_BOX_CAPS='ssh modern-ssh sudo security-updates' STUB_VM_KNOWN=health:2 STUB_VM_KNOWN2=health:3 gate
+    [ "$status" -eq 0 ]
+    KNOWN=restart-1 expect_rows
 }
