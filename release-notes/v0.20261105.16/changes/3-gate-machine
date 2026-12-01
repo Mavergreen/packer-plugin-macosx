@@ -1,0 +1,1 @@
+The boot gate now boots each box on the machine its own Vagrantfile describes, its CPU, memory and SMC, where before every box got Mavericks's.
