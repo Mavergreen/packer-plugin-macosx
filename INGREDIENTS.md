@@ -23,6 +23,10 @@ hand when the plugin itself has changed enough to ship; shipyard's
 than the newest tag on the line (`docs/decisions/0012-version-scheme.md`).
 No ingredient moves the line: an ingredient bump releases N+1 on it.
 
+## Trust
+
+- trust: deviates: its Go downloads verify TLS with the platform verifier and no ca-certs bundle, with no trust test of its own (shipyard QUEUE 219 part 3)
+
 ## Declared state
 
 A release is the realisation of a declared state, not the side effect of a
