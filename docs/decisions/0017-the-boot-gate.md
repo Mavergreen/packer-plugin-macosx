@@ -16,7 +16,8 @@ is gated in CI too, and the boot stack automerges behind `gate` ("Amended
 This plugin's ingredients move without a person: Renovate bumps
 OpenCorePkg, Lilu, VirtualSMC and Aqua Transport, and an ingredient that
 moves on main cuts a release unattended
-(`repackage-on-ingredient-bump.yml`), which mavericks-vm then takes up. Until
+(then `repackage-on-ingredient-bump.yml`; since 2026-12-08 the push run
+itself, `docs/decisions/0012`), which mavericks-vm then takes up. Until
 now nothing in CI built or booted a guest, so those bumps could not be
 merged without a person building and booting one, and the month's two
 worst bugs were intermittent (a hang about 1 boot in 4, another 1 build
@@ -122,8 +123,9 @@ the packer cache, and CI uploads only the evidence dir, kept 30 days.
     `assets/firmware/config.plist`: 10.9;
     `assets/firmware/snowleopard/config.plist`: 10.6;
     `assets/firmware/mojave/config.plist`: 10.14; Aqua Transport's
-    pin: 10.9); its paths are exactly
-    `repackage-on-ingredient-bump.yml`'s, each `skip` row saying why;
+    pin: 10.9); its paths are exactly `INGREDIENTS.md`'s `## Declared
+    state` (until 2026-12-08 the repackage caller's), each `skip` row
+    saying why;
   - before every release, a person's and the repackage's alike:
     `release.yml`'s job `release gate` calls `gate.yml` between `build`
     and `publish`, and `publish` needs it, so nothing publishes unless the
@@ -131,9 +133,8 @@ the packer cache, and CI uploads only the evidence dir, kept 30 days.
     skipped on every run that does not publish, and a skipped check would
     satisfy the required one. Not on a push to main that is not a
     release: a deviation from the family's run-the-build-on-every-push,
-    because this repo publishes only on request or on an ingredient move
-    (`docs/decisions/0012`), so gating the publish already means nothing
-    ships ungated;
+    because every publish passes the gate (`docs/decisions/0012`), so
+    nothing ships ungated;
   - by a `release.yml` dispatch with `gate_only`, on any ref: the gate
     without publishing (`gate_only` wins over `local_release`), which is
     how a branch proves it on GitHub's runners before `gate.yml` is on

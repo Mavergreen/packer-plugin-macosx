@@ -86,8 +86,7 @@ jobs:
           path: .shipyard
 
       # Guards the ingredient-pin declaration against a glob that matches
-      # nothing: repackage-on-ingredient-bump.yml's watched paths must name
-      # real files, and not only own-upstream ones (INGREDIENTS.md).
+      # nothing: INGREDIENTS.md's declared pins must name real files.
       - name: Ingredient pin declaration
         run: sh .shipyard/scripts/check-ingredient-pins.sh
 

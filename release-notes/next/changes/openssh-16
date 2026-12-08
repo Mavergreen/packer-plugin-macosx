@@ -1,0 +1,1 @@
+Guests now install OpenSSH 10.6p2-mavericks.16, and the plugin is built with golang.org/x/crypto 0.60.0.

@@ -15,7 +15,7 @@ setup() {
 
 # py <python>: run it with `gate` (gate.yml), `jobs` (its jobs), `on` (its triggers), `rel`
 # (gate-release.yml), `legs` (its jobs), `ron` (its triggers), `release` (release.yml), `ci`
-# (ci.yml), `repackage` (repackage-on-ingredient-bump.yml), `job(name)` (a job of either file, whose
+# (ci.yml), `declared` (INGREDIENTS.md's Declared state paths, less upstream), `job(name)` (a job of either file, whose
 # job names do not overlap) and `steps(name)`; an assert that fails prints what it saw.
 py() {
     python3 -I -c '
@@ -27,7 +27,7 @@ def load(name):
 gate = load("gate.yml")
 release = load("release.yml")
 ci = load("ci.yml")
-repackage = load("repackage-on-ingredient-bump.yml")
+declared = re.findall(r"^- (?!upstream:)[a-z-]+: (\S+)$", open(root + "/INGREDIENTS.md").read().split("## Declared state")[1].split("\n## ")[0], re.M)
 rel = load("gate-release.yml")
 jobs = gate["jobs"]
 legs = rel["jobs"]
@@ -388,9 +388,12 @@ ron = release.get("on", release.get(True))
 g = ron["workflow_dispatch"]["inputs"]["gate_only"]
 assert g == {"description": "Run the boot gate on this ref without publishing", "type": "boolean", "default": False}, g
 ver = [s for s in release["jobs"]["version-check"]["steps"] if s.get("id") == "tag"][0]
-w = ver["env"]["WANT_RELEASE"]
-want = "${{ github.event_name == '"'"'workflow_dispatch'"'"' && inputs.local_release && !inputs.gate_only && github.ref == '"'"'refs/heads/main'"'"' }}"
-assert w == want, w
+assert ver["env"]["GATE_ONLY"] == "${{ inputs.gate_only }}", ver["env"]
+r = ver["run"]
+assert "release-decision.sh" in r, r
+# gate_only forces no publish, after the decision and before anything reads pub
+d, f, o = r.index("release-decision.sh"), r.index("if [ \"$GATE_ONLY\" = true ]; then pub=no; fi"), r.index("publish=$pub")
+assert d < f < o, (d, f, o)
 '
 }
 
@@ -408,9 +411,9 @@ assert w == want, w
     [ "$status" -eq 1 ]
 }
 
-@test "the scope rows are exactly repackage-on-ingredient-bump.yml's paths" {
+@test "the scope rows are exactly the Declared state's paths" {
     py '
-want = sorted(repackage[True]["push"]["paths"] if True in repackage else repackage["on"]["push"]["paths"])
+want = sorted(declared)
 got = sorted(l.split("\t")[0] for l in open(sys.argv[1] + "/gate/scope.tsv").read().splitlines() if l and not l.startswith("#"))
 assert got == want, (got, want)
 '
@@ -442,7 +445,7 @@ assert got == want, (got, want)
     grep -qx "assets/firmware/snowleopard/config.plist	gate:10.6	.*" "$s"
     grep -qx "assets/firmware/mojave/config.plist	gate:10.14	.*" "$s"
     grep -qx "templates/mavericks-aquatransport/aquatransport.pkr.hcl	gate:10.9	.*" "$s"
-    grep -qxF "components/**	skip	OpenSSH has its own on-VM smoke test before it releases; the owner, 2026-10-12" "$s"
+    grep -qxF "components/openssh/version	skip	OpenSSH has its own on-VM smoke test before it releases; the owner, 2026-10-12" "$s"
     run grep -n "gated by hand\|no 10.6 disc" "$s"
     [ "$status" -eq 1 ]
 }

@@ -10,26 +10,25 @@ name: release
 #     passes on every release.
 #
 # Entry points:
-#   - push to main / PR to main: build + in-job checks, never the boot gate, never publish (the PR
-#     build is a status check Renovate automerge waits on)
-#   - workflow_dispatch with local_release=true, on main: build, the boot gate, then publish the
-#     next release on this version line, v<line>.<N> (UPSTREAM_VERSION holds the line, 0.YYYYMMDD;
-#     INGREDIENTS.md's ## Versioning declares it a counter), through shipyard's
-#     publish-release.yml, which mints the tag. Nothing pushes a tag by hand.
+#   - PR to main: build + in-job checks, never the boot gate, never publish (the PR build is a
+#     status check Renovate automerge waits on)
+#   - push to main: build + in-job checks; when shipyard's release-decision.sh finds a declared state
+#     or own code no release carries, also the boot gate and publish of the next release on this
+#     version line, v<line>.<N> (UPSTREAM_VERSION holds the line, 0.YYYYMMDD; INGREDIENTS.md's
+#     ## Versioning declares it a counter), through shipyard's publish-release.yml, which mints the
+#     tag. Nothing pushes a tag by hand.
+#   - workflow_dispatch with local_release=true, on main: a person's release, the same way
 #   - workflow_dispatch with gate_only=true, on any ref: build and the boot gate, never publish
 #     (gate_only wins over local_release): how a branch proves the gate on GitHub's runners
 #     before it is on main.
 #
 # The boot gate runs only to publish, not on every push to main: a documented deviation from the
-# family's run-the-build-on-every-push (docs/decisions/0017). This repo publishes only on request
-# or on an ingredient move (docs/decisions/0012), so gating the publish already means nothing
+# family's run-the-build-on-every-push (docs/decisions/0017). Every publish passes it, so nothing
 # ships ungated, and an hour of KVM on every docs push would buy nothing.
 #
-# Deliberate publish, because this repo is its own upstream (docs/decisions/0012): there is no
-# external bump to auto-cut on, so a person decides when a version line ships -- drydock's reason.
-# An ingredient bump (INGREDIENTS.md's "Declared state") still cuts N+1 unattended:
-# repackage-on-ingredient-bump.yml dispatches this workflow with local_release=true, and that
-# release is gated like any other.
+# The date line is a person's signal for a significant release; N counts everything else, an
+# ingredient bump or own code too small for a new line, published from the push that lands it
+# (docs/decisions/0012). A declared hold (INGREDIENTS.md) times a release by hand.
 #
 # The ingredients themselves are tested by ci.yml on the same pushes and pull requests; this
 # workflow gates what it ships, not the code again.
@@ -90,13 +89,19 @@ jobs:
         env:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           LOCAL_RELEASE: ${{ inputs.local_release }}
-          WANT_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.local_release && !inputs.gate_only && github.ref == 'refs/heads/main' }}
+          GATE_ONLY: ${{ inputs.gate_only }}
+          GH_TOKEN: ${{ github.token }}   # spec: fleet rule decision-token -- release-decision.sh reads the releases
         run: |
           set -eu
-          mode="$(sh "$SHIPYARD_SCRIPTS/release-mode.sh")"
-          t="$(sh "$SHIPYARD_SCRIPTS/release-version.sh" --product packer-plugin-macosx --mode "$mode")"
-          pub=no
-          if [ "$WANT_RELEASE" = true ]; then pub=yes; fi
+          # spec: SKILL.md "A release is a declared state, not an event" -- one decision for push, dispatch
+          #       and reconcile alike (shipyard QUEUE 230, release-decision.sh)
+          sh "$SHIPYARD_SCRIPTS/release-decision.sh" --product packer-plugin-macosx --repo "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/decision"
+          echo "::notice title=release decision::$(tr '\n' ' ' < "$RUNNER_TEMP/decision")"   # an annotation shows before the run ends
+          cat "$RUNNER_TEMP/decision"
+          get() { sed -n "s/^$1=//p" "$RUNNER_TEMP/decision"; }
+          t="$(get version)"; pub="$(get publish)"; mode="$(get mode)"
+          # spec: this file's header -- gate_only wins over local_release: the gate, never a publish
+          if [ "$GATE_ONLY" = true ]; then pub=no; fi
           sh "$SHIPYARD_SCRIPTS/check-release-version.sh" --product packer-plugin-macosx --version "$t" \
             --sha "$GITHUB_SHA" --mode "$mode" --publishing "$pub"
           { echo "tag=$t"; echo "publish=$pub"; echo "mode=$mode"; } >> "$GITHUB_OUTPUT"

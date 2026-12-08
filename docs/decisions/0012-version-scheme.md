@@ -2,7 +2,8 @@
 
 Date: 2026-09-24
 Status: accepted; amended 2026-11-29 (the family's declared `counter` scheme
-derives the tag, and `build/version.sh` is gone)
+derives the tag, and `build/version.sh` is gone); amended 2026-12-08 (the
+push publishes; releases are no longer only deliberate)
 
 ## Context
 
@@ -43,7 +44,7 @@ line standing in for the upstream release:
 | Axis | Moves when | Effect |
 |---|---|---|
 | The **date** (line 1 of `UPSTREAM_VERSION`) | a human decides the plugin changed enough to ship. There is no Renovate datasource, because there is nothing external to track | `N` resets to 1 |
-| **`N`** | anything else that warrants a release with the plugin's own code unchanged, most importantly an ingredient bump (`INGREDIENTS.md`'s `## Declared state`) | `N+1` on the same date line |
+| **`N`** | anything else that warrants a release: an ingredient bump (`INGREDIENTS.md`'s `## Declared state`), or, since 2026-12-08, own code too small for a new date line | `N+1` on the same date line |
 
 The date is not the release date. It names the version line, and `N`
 counts every release cut on it, ingredient-only ones included:
@@ -128,14 +129,20 @@ line's shape.
   the OpenSSH component pin and `config.plist`. It is deliberately a
   subset of the full ingredient registry, so that a test tool moving never
   cuts a release.
-- **Releases are deliberate, and cut by the family's workflow** (decided
+- **Releases are cut by the family's workflow** (decided
   2026-10-05, before the first release; the first draft cut them by hand
   from a pushed tag, which is not the family's shape).
   `.github/workflows/release.yml` builds and gates on every push and pull
   request, and publishes only when dispatched with `local_release=true` on
   main: `release-version.sh` names the next N in the `version-check`
   job, which every later job needs, goreleaser builds, and
-  shipyard's `publish-release.yml@v1` mints the tag. Deliberate, because
-  this repository is its own upstream; an ingredient bump still cuts N+1,
-  through `.github/workflows/repackage-on-ingredient-bump.yml`
-  (INGREDIENTS.md).
+  shipyard's `publish-release.yml@v1` mints the tag.
+  *Amended 2026-12-08 (the maintainer's ruling):* they are no longer only
+  deliberate. Every family product now publishes from the push that
+  lands a change, by shipyard's `release-decision.sh` (QUEUE 230), and
+  this one converges: an ingredient bump, or own code changed since the
+  last release, publishes N+1 from that push's run, and the separate
+  repackage caller is gone. The date line stays the human's signal for a
+  significant release. A declared hold (`INGREDIENTS.md`'s
+  `## Conformance deviations`, `- hold: <reason; until …>`) times a
+  release by hand, and a `gate_only` dispatch still never publishes.

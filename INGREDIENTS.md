@@ -39,6 +39,7 @@ moving must never cut a release.
 - openssh: components/openssh/version
 - opencore-config: assets/firmware/config.plist
 - opencore-config-snowleopard: assets/firmware/snowleopard/config.plist
+- opencore-config-mojave: assets/firmware/mojave/config.plist
 - aquatransport: templates/mavericks-aquatransport/aquatransport.pkr.hcl
 
 ## What a bump does here is not what it does in a sibling
@@ -86,24 +87,24 @@ What this does not do: a finished box does not carry the listings, so
 "is this box still made of what the repository is made of?" has no answer
 from the box alone. Rebuilding answers it.
 
-### `repackage-on-ingredient-bump`: the caller, and the release model
+### The release model: one decision, from the push
 
-The family's caller exists to cut a release when an ingredient moves, so
-that what is published picks up the bump. What gets published here is the
+A release is cut when an ingredient moves, so that what is published
+picks up the bump. What gets published here is the
 recipe, and a moved pin changes what that recipe builds: someone who
 installs last month's plugin builds last month's OpenCore from then on.
 That is exactly the staleness the caller exists to catch.
 
-**release-model: deliberate**, because this repository is its own
-upstream: there is no external bump to auto-cut on, so a person decides
-when a version line ships (`.github/workflows/release.yml`, dispatched
-with `local_release=true`; drydock's reason). An ingredient bump is not a
-person's decision, so `.github/workflows/repackage-on-ingredient-bump.yml`
-watches the `## Declared state` paths above and dispatches the next
-release on the line itself. A moved `UPSTREAM_VERSION` is a new line,
-declared own-upstream there and left to a person.
-`check-ingredient-pins.sh` (`.github/workflows/ci.yml`) holds the watched
-paths to that list.
+The push that lands a change publishes the next release on the line from
+its own run when shipyard's `release-decision.sh` finds a `## Declared
+state` or own code that no release carries (decided 2026-12-08, the
+family's one publisher, shipyard QUEUE 230). A new date line in
+`UPSTREAM_VERSION` stays a person's signal for a significant release; `N`
+counts everything else (`docs/decisions/0012`). To time a release by
+hand, declare a hold under `## Conformance deviations`; a person's
+`local_release` dispatch still publishes past it. `gate/scope.tsv` and
+`tests/gate_workflow.bats` hold the boot gate's paths to the Declared
+state.
 
 The `sparkle-updater:` deviations in `## Conformance deviations` below are
 untouched by any of this: they were never an argument about publishing.

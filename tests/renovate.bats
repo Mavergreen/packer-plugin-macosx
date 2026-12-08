@@ -79,9 +79,8 @@ assert re.fullmatch(r"[0-9a-f]{64}", g["currentDigest"]), g
     [ -n "$(pyget manager.description)" ]
 }
 
-@test "repackage-on-ingredient-bump watches the pin file" {
-    grep -qx '      - templates/mavericks-aquatransport/aquatransport.pkr.hcl' \
-        "$REPO/.github/workflows/repackage-on-ingredient-bump.yml"
+@test "the Declared state names the pin file" {
+    grep -qx -- '- aquatransport: templates/mavericks-aquatransport/aquatransport.pkr.hcl' "$REPO/INGREDIENTS.md"
 }
 
 @test "OpenCore, Lilu and VirtualSMC automerge, and the rule says the gate covers 10.6 and 10.9" {

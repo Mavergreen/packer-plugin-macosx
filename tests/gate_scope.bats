@@ -124,7 +124,7 @@ bats_require_minimum_version 1.5.0
     scope "$BASE" "$HEAD" renovate/openssh pull_request
     [ "$status" -eq 0 ]
     [ "${#lines[@]}" -eq 1 ]
-    [ "$output" = "not-gated no gated path changed; components/** is not gated: OpenSSH has its own on-VM smoke test before it releases; the owner, 2026-10-12" ]
+    [ "$output" = "not-gated no gated path changed; components/openssh/version is not gated: OpenSSH has its own on-VM smoke test before it releases; the owner, 2026-10-12" ]
 }
 
 @test "a Renovate PR touching only Snow Leopard's config.plist is gated on 10.6 alone" {

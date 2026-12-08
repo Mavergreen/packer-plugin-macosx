@@ -706,7 +706,7 @@ print('ok')
     # gains an entry nobody intended -- the failure mode the whole design
     # exists to prevent.
     run bash -c "sed -n '/^## Declared state/,/^## /p' '$REPO/INGREDIENTS.md' \
-        | grep '^- ' | grep -cvE '^- (upstream|pins|openssh|opencore-config|opencore-config-snowleopard|aquatransport): '"
+        | grep '^- ' | grep -cvE '^- (upstream|pins|openssh|opencore-config|opencore-config-snowleopard|opencore-config-mojave|aquatransport): '"
     [ "$output" = "0" ]
 }
 
