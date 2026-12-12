@@ -162,6 +162,11 @@ jobs:
             --tag "$TAG" --version "${TAG#v}" \
             --product packer-plugin-macosx --out release/RELEASE_NOTES.md
           echo "=== RELEASE_NOTES.md ==="; cat release/RELEASE_NOTES.md
+      - name: Record the declared state in the notes
+        run: |
+          set -eu
+          digest="$(sh "$SHIPYARD_SCRIPTS/release-state.sh")"
+          sh "$SHIPYARD_SCRIPTS/release-state-record.sh" --notes-file release/RELEASE_NOTES.md --digest "$digest"
 
       # goreleaser's dist/ also holds its build directories and metadata; the release is the zips
       # and the packer-plugin-macosx_v<ver>_SHA256SUMS that `packer init` fetches.
