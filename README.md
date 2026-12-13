@@ -79,7 +79,7 @@ downloads and downloads.claude.ai.
 Aqua Transport is downloaded at build time, and the build accepts only the
 version its template pins. Upstream's one URL is replaced by each new version,
 so the template fetches the pinned version from
-[Mavergreen/aquatransport-mirror](https://github.com/Mavergreen/aquatransport-mirror),
+[Mavergreen/mavericksforever-mirror](https://github.com/Mavergreen/mavericksforever-mirror),
 which keeps every version seen since 2026.10.09. Plugin releases from before
 the mirror fetch from upstream, so they can build the layer only while their
 version is still the newest; once it moves on, the build fails, naming both

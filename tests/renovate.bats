@@ -3,7 +3,7 @@
 #
 # .github/renovate.json's Aqua Transport pin. The download's URL is
 # overwritten in place, so Renovate reads the observer's branch
-# (aquatransport-observer.yml) and moves the version and SHA-256 together.
+# (Mavergreen/mavericksforever-mirror's observer.yml) and moves the version and SHA-256 together.
 # A drifted pattern or datasource silently stops the pin from moving. A bump
 # automerges only behind the required `gate` check, which boots the layer.
 # So do the boot stack's (OpenCore, Lilu, VirtualSMC): the gate boots 10.6 and 10.9.
@@ -47,7 +47,7 @@ print(found[0][field])
 }
 
 @test "the datasource is the observer's branch, exactly" {
-    [ "$(pyget datasource.defaultRegistryUrlTemplate)" = "https://raw.githubusercontent.com/Mavergreen/packer-plugin-macosx/aquatransport-observed/aquatransport.json" ]
+    [ "$(pyget datasource.defaultRegistryUrlTemplate)" = "https://raw.githubusercontent.com/Mavergreen/mavericksforever-mirror/observed/aquatransport.json" ]
     [ "$(pyget datasource.format)" = "json" ]
 }
 

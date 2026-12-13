@@ -578,7 +578,7 @@ func mustRead(t *testing.T, elem ...string) []byte {
 // match: so one locals block, those three names and no others, the
 // version before the SHA-256, the version and SHA-256 plain strings, and
 // the URL derived from both: upstream overwrites its one URL in place, so
-// the pin fetches the copy Mavergreen/aquatransport-mirror kept of it.
+// the pin fetches the copy Mavergreen/mavericksforever-mirror kept of it.
 func TestThePinIsWellFormed(t *testing.T) {
 	src, body := parseHCL(t, "templates", osName, "aquatransport.pkr.hcl")
 	if len(body.Attributes) != 0 || len(body.Blocks) != 1 || body.Blocks[0].Type != "locals" {
@@ -609,8 +609,8 @@ func TestThePinIsWellFormed(t *testing.T) {
 		return v.AsString()
 	}
 	// The URL is derived from the other two, so Renovate moves it with them:
-	// each (version, digest) is its own release of the mirror (bin/mirror-aquatransport.sh).
-	const urlSrc = `"https://github.com/Mavergreen/aquatransport-mirror/releases/download/${local.aquatransport_version}-${substr(local.aquatransport_sha256, 0, 12)}/AquaTransport.dmg"`
+	// each (version, digest) is its own release of the mirror (its bin/mirror.sh).
+	const urlSrc = `"https://github.com/Mavergreen/mavericksforever-mirror/releases/download/aquatransport-${local.aquatransport_version}-${substr(local.aquatransport_sha256, 0, 12)}/AquaTransport.dmg"`
 	if got := string(attrs["aquatransport_url"].Expr.Range().SliceBytes(src)); got != urlSrc {
 		t.Errorf("aquatransport_url = %s, want %s", got, urlSrc)
 	}
@@ -622,7 +622,7 @@ func TestThePinIsWellFormed(t *testing.T) {
 		Functions: map[string]function.Function{"substr": stdlib.SubstrFunc},
 	}
 	url, diags := attrs["aquatransport_url"].Expr.Value(ctx)
-	wantURL := "https://github.com/Mavergreen/aquatransport-mirror/releases/download/" +
+	wantURL := "https://github.com/Mavergreen/mavericksforever-mirror/releases/download/aquatransport-" +
 		value("aquatransport_version") + "-" + value("aquatransport_sha256")[:12] + "/AquaTransport.dmg"
 	if diags.HasErrors() || !url.Type().Equals(cty.String) || url.AsString() != wantURL {
 		t.Errorf("aquatransport_url evaluates to %#v (%v), want %q", url, diags, wantURL)

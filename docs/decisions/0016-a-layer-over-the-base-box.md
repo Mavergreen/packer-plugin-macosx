@@ -269,3 +269,16 @@ unknown: an unexplained one-off, not shown to be harmless.
   the bump automerges behind it.
 - **10.6.** It needs another way to its `curl`'s OpenSSL 0.9.8, which is
   tracked in ca-certs' and openssl-35's backlogs.
+
+## The mirror moves (amended 2026-12-13)
+
+The mirror is now `Mavergreen/mavericksforever-mirror` (renamed from
+`aquatransport-mirror`; GitHub redirects the old name), and the observer
+lives there, not here: it watches MIP's download too, the same way. Its
+new releases are tagged `aquatransport-<version>-<SHA-256[:12]>`, and the
+pin's URL is derived from that form; the releases filed before keep their
+`<version>-<SHA-256[:12]>` tags. It records each version and digest in
+`aquatransport.json` on that repo's `observed` branch, which Renovate's
+`custom.aquatransport` datasource now reads; this repo's
+`aquatransport-observed` branch is no longer written. The token design is
+unchanged. The sections above describe the observer as it was here.
