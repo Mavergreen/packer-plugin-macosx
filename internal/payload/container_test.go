@@ -8,13 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"testing"
 )
 
+// repoRoot is two levels above the directory go test runs this package's
+// tests in, its own: not the path it was compiled at, so a test binary
+// built on Linux finds its testdata in a 10.9 guest (ci.yml payload-guest).
 func repoRoot() string {
-	_, here, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(here), "..", "..")
+	wd, err := os.Getwd()
+	if err != nil {
+		panic(err)
+	}
+	return filepath.Join(wd, "..", "..")
 }
 
 func gunzip(t *testing.T, b []byte) []byte {

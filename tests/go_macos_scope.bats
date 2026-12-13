@@ -131,8 +131,25 @@ assert m["if"] == want, m.get("if")
     py '
 m = jobs["go-macos"]
 runs = "\n".join(x.get("run", "") for x in m["steps"])
-want = "go test -race ./internal/lock/... ./internal/proc/... ./datasource/qmpdir/... ./internal/payload/..."
-assert want in runs, runs
+want = "go test -race ./internal/lock/... ./internal/proc/... ./datasource/qmpdir/..."
+assert want in runs.splitlines(), runs
+assert "internal/payload" not in runs, runs
+'
+}
+
+@test "internal/payload runs in a 10.9 guest on Linux, on the same scope as go-macos" {
+    py '
+p = jobs["payload-guest"]
+m = jobs["go-macos"]
+assert p["runs-on"] == "ubuntu-latest", p["runs-on"]
+assert p["needs"] == m["needs"] and p["if"] == m["if"], (p.get("needs"), p.get("if"))
+steps = p["steps"]
+inst = [x for x in steps if x.get("uses", "").startswith("Mavergreen/shipyard/.github/actions/install@")]
+assert inst and inst[0]["with"]["products"].startswith("go126-cross@"), inst
+runs = "\n".join(x.get("run", "") for x in steps)
+assert "/usr/local/mavergreen/go126-cross/bin/go test -c -o .payload.test ./internal/payload" in runs, runs
+vm = [x for x in steps if x.get("uses", "").startswith("Mavergreen/mavericks-vm@")]
+assert vm and "../../.payload.test" in vm[0]["with"]["run"], vm
 '
 }
 

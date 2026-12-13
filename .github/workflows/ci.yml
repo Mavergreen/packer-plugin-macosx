@@ -239,14 +239,48 @@ jobs:
           echo "decision=${line%% *}" >> "$GITHUB_OUTPUT"
           echo "$line"
 
+  # platform: internal/payload's tests run the guest's scripts with the host's sh, so they run in a Mac OS X 10.9
+  #           guest on Linux, with its bash 3.2 and BSD tools (shipyard SKILL "A test that needs a Darwin kernel or
+  #           userland, but not modern macOS"); go126-cross builds the test binary for 10.9. The guest has no python3,
+  #           so the shutdown helper's rig skips there; the go job runs it on Linux.
+  payload-guest:
+    needs: go-macos-scope
+    if: ${{ !cancelled() && !(needs.go-macos-scope.result == 'success' && needs.go-macos-scope.outputs.decision == 'skip') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the Go toolchain pin
+        id: pins
+        run: echo "golang=$(tr -d '[:space:]' < components/golang/version)" >> "$GITHUB_OUTPUT"
+
+      - name: Install mavericks-shipyard and the go126 cross toolchain
+        uses: Mavergreen/shipyard/.github/actions/install@v1
+        with:
+          products: go126-cross@${{ steps.pins.outputs.golang }}
+
+      - name: Build internal/payload's tests for 10.9
+        env:
+          GOTOOLCHAIN: local
+        run: /usr/local/mavergreen/go126-cross/bin/go test -c -o .payload.test ./internal/payload
+
+      - name: internal/payload's tests in a 10.9 guest
+        uses: Mavergreen/mavericks-vm@v1
+        with:
+          image-key: ${{ secrets.MAVERICKS_VM_KEY }}
+          copyback: false
+          debug-on-error: true
+          run: |
+            sw_vers
+            cd internal/payload && ../../.payload.test -test.v
+
   # The go job cross-builds for darwin; this one RUNS the tests whose
   # behaviour is the host's, on the one host family where it differs
   # (INGREDIENTS.md's macos-runner deviation says why, and its exit):
   # internal/lock (flock), internal/proc (process groups, signal
-  # delivery), datasource/qmpdir (sun_path's 104 bytes, /tmp under
-  # /private), and internal/payload, whose tests run the guest's scripts
-  # with the host's sh: bash 3.2 and BSD tools here, as on a 10.9 guest.
-  # The rest is portable Go that the go job runs on Linux.
+  # delivery) and datasource/qmpdir (sun_path's 104 bytes, /tmp under
+  # /private). The rest is portable Go that the go job runs on Linux.
   go-macos:
     needs: go-macos-scope
     # Skipped only on the scope job's own "skip": a scope job that failed
@@ -261,4 +295,4 @@ jobs:
           go-version-file: go.mod
 
       - name: Test
-        run: go test -race ./internal/lock/... ./internal/proc/... ./datasource/qmpdir/... ./internal/payload/...
+        run: go test -race ./internal/lock/... ./internal/proc/... ./datasource/qmpdir/...
