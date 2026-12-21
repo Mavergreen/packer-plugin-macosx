@@ -14,7 +14,7 @@
 # version and SHA-256 plain strings (TestThePinIsWellFormed).
 
 locals {
-  aquatransport_version = "2026.12.08"
+  aquatransport_version = "2026.12.20"
   aquatransport_url     = "https://github.com/Mavergreen/mavericksforever-mirror/releases/download/aquatransport-${local.aquatransport_version}-${substr(local.aquatransport_sha256, 0, 12)}/AquaTransport.dmg"
-  aquatransport_sha256  = "57c08b150508745361f39eb90e4233ee61809910d2664e2e6441dc20f3437d20"
+  aquatransport_sha256  = "f0e28f917939d14c7920105e0404a57a4d8e28fc49e46b31f18ce9838dd16cb8"
 }
