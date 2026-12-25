@@ -190,6 +190,15 @@ jobs:
           printf '%s  %s\n' "$sum" "$name" >> "$sums"
           cat "$sums"
 
+      # spec: mavergreen-conventions SKILL.md "Artifact conformance" -- the release is judged before it is uploaded, as
+      #       every family release's is (shipyard QUEUE 391); today that checks the version against INGREDIENTS.md's
+      #       ## Versioning (counter), and it judges the zips once it learns to read them
+      - name: Artifact conformance
+        run: |
+          set -eu
+          facts="$(sh "$SHIPYARD_SCRIPTS/artifact-facts.sh" release "${TAG#v}")"
+          printf '%s\n' "$facts" | sh "$SHIPYARD_SCRIPTS/check-artifact-conformance.sh"
+
       - uses: actions/upload-artifact@v7
         with:
           name: packer-plugin-macosx
