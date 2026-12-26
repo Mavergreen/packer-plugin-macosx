@@ -526,10 +526,14 @@ the guest cannot change it at runtime.
 - **QEMU source**: `hw/display/vmware_vga.c`, `hw/display/virtio-gpu*.c`,
   `ui/vdagent.c`, `qga/`.
 
-Ground rules for any guest-side kernel code: build it on 10.9 with a
-period-appropriate Xcode and SDK and record the versions; test only on
-throwaway guests; debug through QEMU's gdb stub (`-s`) with Apple's Kernel
-Debug Kit for the exact 10.9.x build; prefer fixes upstream over forks.
+Ground rules for any guest-side kernel code: build it with the family's
+clang22 and the pinned 10.9 SDK, which can be on Linux (a C kext cross-built
+there loads, runs and unloads on 13F1911: MEASURED by Green Box, 2026-12-26),
+and record the versions; test only on throwaway guests; debug through QEMU's
+gdb stub (`bin/gate-vm.sh boot ... -- -gdb unix:...`) with lldb and the
+guest's own `/mach_kernel`, which keeps its symbol table, so no Kernel Debug
+Kit is needed (MEASURED, the same); prefer fixes upstream over forks.
+`docs/kernel-work-in-a-guest.md` has the rest of what Green Box measured.
 
 ## Running a guest in CI
 
