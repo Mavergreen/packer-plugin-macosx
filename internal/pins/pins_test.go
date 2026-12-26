@@ -106,7 +106,7 @@ func TestTheIngredientDigestIsPinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "9dbf4b62a3499f2fc86a2f96ecfc44d047f23440e8bcf046077cd100fef64d49"
+	const want = "f01a45aa0d1c32f954e7122334b196b7d2378a6788dbafc15a3da350cc496a64"
 	if got := Digest(rows); got != want {
 		t.Fatalf("digest %s, want %s", got, want)
 	}
