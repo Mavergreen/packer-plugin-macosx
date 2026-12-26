@@ -776,6 +776,92 @@ STUB
     cmp "$BATS_TEST_TMPDIR/argv-10.9" "$BATS_TEST_TMPDIR/argv-10.6"
 }
 
+# argv_today: the whole argv a 10.9 boot gives QEMU with no extra arguments and no overrides, one per line,
+# as it was before they existed (main 998d909); a change to it is a change to every gate boot.
+argv_today() {
+    local uuid mac qdir
+    uuid=$(cat "$STATE/uuid")
+    mac=$(bash -c ". '$REPO/lib/common.sh'; derived_mac $uuid")
+    qdir=$(cat "$STATE/qmp.dir")
+    printf '%s\n' -name gate -uuid "$uuid" -machine q35,vmport=off -accel kvm \
+        -cpu "$CPU_PENRYN" -m 4096M -smp 2 -parallel none \
+        -drive "if=pflash,format=raw,unit=0,readonly=on,file=$BOX/OVMF_CODE.fd" \
+        -drive "if=pflash,format=raw,unit=1,snapshot=on,file=$BOX/OVMF_VARS.fd" \
+        -drive "id=target,if=none,format=qcow2,detect-zeroes=unmap,discard=unmap,file=$STATE/overlay.qcow2" \
+        -device ide-hd,bus=ide.0,drive=target \
+        -drive "id=opencore,if=none,format=raw,snapshot=on,file=$BOX/opencore.img" \
+        -device virtio-blk-pci,drive=opencore,bootindex=0,bus=pcie.0,addr=0x10 \
+        -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:2223-:22" -device "e1000-82545em,netdev=net0,mac=$mac" \
+        -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d.0 -device usb-kbd,bus=ehci.0 -device usb-tablet,bus=ehci.0 \
+        -device VGA,vgamem_mb=64 \
+        -display none -serial "file:$STATE/serial.log" \
+        -qmp "unix:$qdir/qmp.sock,server=on,wait=off" \
+        -daemonize -pidfile "$STATE/qemu.pid"
+}
+
+@test "boot: with no extra arguments and no overrides, the argv is byte for byte what it always was" {
+    export STUB_SSH_UP=1
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ]
+    argv_today > "$BATS_TEST_TMPDIR/want"
+    cmp "$BATS_TEST_TMPDIR/want" "$STUB_QEMU_ARGV"
+    # and an empty list after -- is no list
+    rm -f "$STATE/qemu.pid"
+    run "$SCRIPT" boot "$STATE" "$BOX" --
+    [ "$status" -eq 0 ]
+    argv_today > "$BATS_TEST_TMPDIR/want"
+    cmp "$BATS_TEST_TMPDIR/want" "$STUB_QEMU_ARGV"
+}
+
+@test "boot: arguments after -- reach QEMU whole and last, a value with spaces and commas as one" {
+    export STUB_SSH_UP=1
+    run "$SCRIPT" boot "$STATE" "$BOX" -- -gdb "unix:$BATS_TEST_TMPDIR/g d.sock,server=on,wait=off" \
+        -incoming "exec:cat '$BATS_TEST_TMPDIR/a state, saved'"
+    [ "$status" -eq 0 ]
+    { argv_today
+      printf '%s\n' -gdb "unix:$BATS_TEST_TMPDIR/g d.sock,server=on,wait=off" \
+          -incoming "exec:cat '$BATS_TEST_TMPDIR/a state, saved'"; } > "$BATS_TEST_TMPDIR/want"
+    cmp "$BATS_TEST_TMPDIR/want" "$STUB_QEMU_ARGV"
+    [[ "$output" == *"extra QEMU arguments: 4"* ]] || false
+    # anything but -- after the box is a usage error, and nothing starts
+    rm -f "$STATE/qemu.pid" "$STUB_QEMU_ARGV"
+    run "$SCRIPT" boot "$STATE" "$BOX" -gdb x
+    [ "$status" -eq 2 ]
+    [ ! -e "$STUB_QEMU_ARGV" ]
+}
+
+@test "boot: GATE_VARS is used in place and writable, GATE_OPENCORE in place of the box's; a comma in either is doubled" {
+    export STUB_SSH_UP=1
+    mkdir -p "$BATS_TEST_TMPDIR/mine, too"
+    vars="$BATS_TEST_TMPDIR/mine, too/vars.fd"; oc="$BATS_TEST_TMPDIR/mine, too/oc.img"
+    : > "$vars"; : > "$oc"
+    GATE_VARS=$vars GATE_OPENCORE=$oc run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ]
+    # each path's comma doubled, as QEMU's option lists escape one
+    vq=$BATS_TEST_TMPDIR/mine,,\ too/vars.fd; oq=$BATS_TEST_TMPDIR/mine,,\ too/oc.img
+    argv_today | sed -e "s|^if=pflash,format=raw,unit=1,snapshot=on,file=.*|if=pflash,format=raw,unit=1,file=$vq|" \
+        -e "s|^id=opencore,if=none,format=raw,snapshot=on,file=.*|id=opencore,if=none,format=raw,snapshot=on,file=$oq|" \
+        > "$BATS_TEST_TMPDIR/want"
+    cmp "$BATS_TEST_TMPDIR/want" "$STUB_QEMU_ARGV"
+    [[ "$output" == *"firmware variables: $vars (in place, writable)"* ]] || false
+    [[ "$output" == *"OpenCore: $oc"* ]] || false
+}
+
+@test "boot: a GATE_VARS that is missing or not writable, or a GATE_OPENCORE that is missing, is status 3 before QEMU" {
+    export STUB_SSH_UP=1
+    GATE_VARS=$BATS_TEST_TMPDIR/none.fd run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"GATE_VARS"*"none.fd"* ]] || false
+    : > "$BATS_TEST_TMPDIR/ro.fd"; chmod a-w "$BATS_TEST_TMPDIR/ro.fd"
+    GATE_VARS=$BATS_TEST_TMPDIR/ro.fd run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"GATE_VARS"*"not writable"* ]] || false
+    GATE_OPENCORE=$BATS_TEST_TMPDIR/none.img run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"GATE_OPENCORE"*"none.img"* ]] || false
+    [ ! -e "$STUB_QEMU_ARGV" ]
+}
+
 @test "ssh, put, boot: a box without modern-ssh (10.6) accepts ssh-rsa, as its box's Vagrantfile does, for Apple's OpenSSH 5.2; one with it never" {
     export STUB_SSH_UP=1
     run "$SCRIPT" ssh "$STATE" true
