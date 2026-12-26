@@ -1,0 +1,1 @@
+bin/gate-vm.sh can now save a running guest to a file and resume it in seconds, keeping its identity and refusing a state that another machine saved.

@@ -43,6 +43,7 @@ STUB
     # a stand-in QEMU: records argv, "daemonizes" by writing the pidfile with a pid this test owns
     cat > "$STUBS/qemu-system-x86_64" <<'STUB'
 #!/bin/sh
+[ "$1" != --version ] || { printf 'QEMU emulator version %s\nCopyright\n' "${STUB_QEMU_VERSION:-10.2.1}"; exit 0; }
 [ -z "${STUB_QEMU_FAIL:-}" ] || { echo "qemu: failed" >&2; exit 1; }
 rm -f "$STUB_LOG.dead" "$STUB_LOG.pending" "$STUB_LOG.zombie"
 printf 'qemu-system-x86_64 %s\n' "$*" > "$STUB_LOG.args"
@@ -89,11 +90,17 @@ STUB
 printf "python3 %s\n" "$*" >> "$STUB_LOG"
 [ -z "${STUB_PY_FAIL:-}" ] || exit 1
 cat > /dev/null
+# a QMP save writes the state and ends with QEMU quitting
+prev=
+for a in "$@"; do [ "$prev" != save ] || echo "saved RAM" > "$a"; prev=$a; done
+case " $* " in *" save "*) : > "$STUB_LOG.dead" ;; esac
 STUB
     # Full argv comes from the fake launch, never from the host's process table.
     cat > "$STUBS/ps" <<'STUB'
 #!/bin/sh
 [ "$1" != -ww ] || shift
+# every process, as resume looks for a live one: STUB_PS_LIVE's lines
+[ "$1" != -e ] || { [ -z "${STUB_PS_LIVE:-}" ] || printf '%s\n' "$STUB_PS_LIVE"; exit 0; }
 pid=$2
 [ "$pid" != "$STUB_DEAD_PID" ] || exit 1
 [ ! -e "$STUB_LOG.dead" ] || exit 1
@@ -1171,4 +1178,321 @@ STUB
     run "$SCRIPT" ssh "$STATE" true
     [ "$status" -eq 2 ]
     [[ "$output" == *"no capabilities recorded in $STATE/capabilities (boot it with gate-vm.sh boot)"* ]] || { echo "$output"; false; }
+}
+
+# saved_guest: a booted guest, saved to $SAVED (docs/decisions/0051)
+saved_guest() {
+    SAVED=$BATS_TEST_TMPDIR/saved
+    export STUB_SSH_UP=1
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ]
+    BOOTED_UUID=$(cat "$STATE/uuid")
+    run "$SCRIPT" save "$STATE" "$SAVED"
+    [ "$status" -eq 0 ]
+    # gate-vm.sh names a saved guest by its physical path
+    SAVED=$(cd "$SAVED" && pwd -P)
+    rm -f "$STUB_LOG.dead" "$STUB_QEMU_ARGV"
+    : > "$STUB_LOG"
+}
+
+@test "save: stops the guest, saves it through QMP, and keeps its overlay as the saved disk, read-only" {
+    export STUB_SSH_UP=1
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ]
+    uuid=$(cat "$STATE/uuid")
+    cp "$STATE/argv" "$BATS_TEST_TMPDIR/argv"
+    echo overlay > "$STATE/overlay.qcow2"
+    run "$SCRIPT" save "$STATE" "$BATS_TEST_TMPDIR/saved"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    S=$(cd "$BATS_TEST_TMPDIR/saved" && pwd -P)
+    grep -q "^python3 -I - /tmp/gate-qmp\.[A-Za-z0-9]*/qmp.sock save $S/state 2$" "$STUB_LOG"
+    [ "$(cat "$S/disk.qcow2")" = overlay ]
+    [ ! -e "$STATE/overlay.qcow2" ]
+    [ ! -e "$STATE/qemu.pid" ]
+    [ ! -e "$STATE/qmp.dir" ]
+    for f in state disk.qcow2 argv bases manifest; do [ ! -w "$S/$f" ] || { echo "$f is writable"; false; }; done
+    # the disks under it, each with its key: the box's, then the saved overlay
+    [ "$(cut -f1 "$S/bases")" = "$BOX/box_0.img
+$S/disk.qcow2" ]
+    cmp "$S/argv" "$BATS_TEST_TMPDIR/argv"
+    grep -qxF "uuid=$uuid" "$S/manifest"
+    grep -qxF "mac=$(bash -c ". '$REPO/lib/common.sh'; derived_mac $uuid")" "$S/manifest"
+    grep -qxF "cpu=$CPU_PENRYN" "$S/manifest"
+    grep -qxF "qemu=QEMU emulator version 10.2.1" "$S/manifest"
+    grep -qxF "box=$BOX" "$S/manifest"
+    # the state dir, the QMP directory and the port are the run's, not the machine's
+    grep -qxF "file:@STATE@/serial.log" "$S/argv"
+    grep -qxF "unix:@QMP@/qmp.sock,server=on,wait=off" "$S/argv"
+    grep -qxF "user,id=net0,hostfwd=tcp:127.0.0.1:@PORT@-:22" "$S/argv"
+}
+
+@test "save: refused for a guest booted before save existed, a target that exists, or a quote in its path" {
+    export STUB_SSH_UP=1
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ]
+    mkdir "$BATS_TEST_TMPDIR/there"
+    run "$SCRIPT" save "$STATE" "$BATS_TEST_TMPDIR/there"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"must not exist yet"* ]] || false
+    for f in argv bases qemu; do
+        mv "$STATE/$f" "$STATE/$f.kept"
+        run "$SCRIPT" save "$STATE" "$BATS_TEST_TMPDIR/new"
+        [ "$status" -eq 3 ]
+        [[ "$output" == *"has no $f"* ]] || false
+        mv "$STATE/$f.kept" "$STATE/$f"
+    done
+    # the quote is looked for in the whole path, the working directory's part too
+    mkdir "$BATS_TEST_TMPDIR/it's"
+    cd "$BATS_TEST_TMPDIR/it's"
+    run "$SCRIPT" save "$STATE" relative
+    [ "$status" -eq 2 ]
+    [ ! -e "$BATS_TEST_TMPDIR/it's/relative" ]
+    ! grep -q ' save ' "$STUB_LOG" || false
+}
+
+@test "save: a migration that fails is status 1 and leaves no saved guest" {
+    export STUB_SSH_UP=1
+    run "$SCRIPT" boot "$STATE" "$BOX"
+    [ "$status" -eq 0 ]
+    STUB_PY_FAIL=1 run "$SCRIPT" save "$STATE" "$BATS_TEST_TMPDIR/saved"
+    [ "$status" -eq 1 ]
+    [ ! -e "$BATS_TEST_TMPDIR/saved" ]
+}
+
+@test "resume: the saved UUID and NIC address, a fresh overlay over the saved disk, then the clock set and /dev/random reseeded" {
+    saved_guest
+    S2="$BATS_TEST_TMPDIR/state two"
+    GATE_SSH_PORT=2400 run "$SCRIPT" resume "$S2" "$BOX" "$SAVED"
+    [ "$status" -eq 0 ]
+    mac=$(bash -c ". '$REPO/lib/common.sh'; derived_mac $BOOTED_UUID")
+    [[ "$(cat "$STUB_QEMU_ARGV")" == *$'\n-uuid\n'"$BOOTED_UUID"$'\n'* ]] || false
+    grep -qxF "e1000-82545em,netdev=net0,mac=$mac" "$STUB_QEMU_ARGV"
+    grep -qxF "user,id=net0,hostfwd=tcp:127.0.0.1:2400-:22" "$STUB_QEMU_ARGV"
+    [ "$(tail -n 2 "$STUB_QEMU_ARGV")" = "-incoming
+exec:cat '$SAVED/state'" ]
+    grep -qxF "qemu-img create -f qcow2 -F qcow2 -b $SAVED/disk.qcow2 $S2/overlay.qcow2" "$STUB_LOG"
+    grep -q "^python3 -I - /tmp/gate-qmp\.[A-Za-z0-9]*/qmp.sock resume 2 $" "$STUB_LOG"
+    grep -q 'sudo -n /bin/date -u [0-9]\{12\}\.[0-9][0-9] >/dev/null && cat > /dev/random' "$STUB_LOG"
+    [ "$(cat "$S2/uuid")" = "$BOOTED_UUID" ]
+    [ ! -e "$SAVED.resume-lock" ]
+    # the resumed guest is driven as a booted one is
+    run "$SCRIPT" ssh "$S2" true
+    [ "$status" -eq 0 ]
+    # and, once it is gone, the same state resumes again
+    : > "$STUB_LOG.dead"; rm -f "$STUB_QEMU_ARGV"
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/state three" "$BOX" "$SAVED"
+    [ "$status" -eq 0 ]
+    [ -e "$STUB_QEMU_ARGV" ]
+}
+
+@test "resume: arguments after -- reach QEMU, and must be the save's" {
+    export STUB_SSH_UP=1
+    SAVED=$BATS_TEST_TMPDIR/saved
+    run "$SCRIPT" boot "$STATE" "$BOX" -- -gdb "unix:$STATE/gdb.sock,server=on,wait=off"
+    [ "$status" -eq 0 ]
+    run "$SCRIPT" save "$STATE" "$SAVED"
+    [ "$status" -eq 0 ]
+    rm -f "$STUB_LOG.dead" "$STUB_QEMU_ARGV"
+    # the gdb socket in the new state dir is the same argument, said in its place
+    S2=$BATS_TEST_TMPDIR/s2
+    run "$SCRIPT" resume "$S2" "$BOX" "$SAVED" -- -gdb "unix:$S2/gdb.sock,server=on,wait=off"
+    [ "$status" -eq 0 ]
+    grep -qxF "unix:$S2/gdb.sock,server=on,wait=off" "$STUB_QEMU_ARGV"
+    : > "$STUB_LOG.dead"; rm -f "$STUB_QEMU_ARGV"
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/s3" "$BOX" "$SAVED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"not the saved guest's"* ]] || false
+    [[ "$output" == *"-gdb"* ]] || false
+    [ ! -e "$STUB_QEMU_ARGV" ]
+}
+
+@test "resume: refused, before QEMU starts, for a changed disk or state, another QEMU, CPU line, memory or box" {
+    saved_guest
+    refused() {
+        rm -f "$STUB_QEMU_ARGV"
+        run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r" "$BOX" "$SAVED"
+        [ "$status" -eq 3 ] || { echo "$output"; false; }
+        [[ "$output" == *"$1"* ]] || { echo "want '$1' in: $output"; false; }
+        [ ! -e "$STUB_QEMU_ARGV" ]
+    }
+    STUB_QEMU_VERSION=10.1.0 refused "saved by QEMU emulator version 10.2.1; this is QEMU emulator version 10.1.0"
+    GATE_CPU=IvyBridge refused "saved with -cpu $CPU_PENRYN; this resume would give it IvyBridge"
+    GATE_MEM=8192 refused "not the saved guest's"
+    mkdir "$BATS_TEST_TMPDIR/otherbox"; cp -p "$BOX"/* "$BATS_TEST_TMPDIR/otherbox/"
+    rm -f "$STUB_QEMU_ARGV"
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r" "$BATS_TEST_TMPDIR/otherbox" "$SAVED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"saved from the box $BOX, not $BATS_TEST_TMPDIR/otherbox"* ]] || false
+    [ ! -e "$STUB_QEMU_ARGV" ]
+    chmod u+w "$SAVED/disk.qcow2"; echo more >> "$SAVED/disk.qcow2"
+    refused "disk.qcow2 changed since the guest was saved"
+}
+
+@test "resume: refused for a changed state file or box disk" {
+    saved_guest
+    chmod u+w "$SAVED/state" 2>/dev/null || : > "$SAVED/state"
+    echo more >> "$SAVED/state"
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r" "$BOX" "$SAVED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"state changed since the guest was saved"* ]] || false
+    rm -rf "$SAVED"
+    rm -f "$STATE/qemu.pid"
+    saved_guest_again() { rm -rf "$SAVED"; run "$SCRIPT" boot "$STATE" "$BOX"; run "$SCRIPT" save "$STATE" "$SAVED"; rm -f "$STUB_LOG.dead"; }
+    saved_guest_again
+    echo more >> "$BOX/box_0.img"
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r" "$BOX" "$SAVED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"box_0.img changed since the guest was saved"* ]] || false
+}
+
+@test "resume: one live resume at a time; a second is refused while the first runs or starts" {
+    saved_guest
+    STUB_PS_LIVE="4242 qemu-system-x86_64 -name gate -uuid $BOOTED_UUID -machine q35" \
+        run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r" "$BOX" "$SAVED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"already resumed and running (QEMU pid 4242)"* ]] || false
+    [ ! -e "$STUB_QEMU_ARGV" ]
+    # a process that is not QEMU, or a QEMU with another -uuid, holds nothing
+    STUB_PS_LIVE="4242 vim notes -uuid $BOOTED_UUID x
+4343 qemu-system-x86_64 -uuid 00000000-0000-4000-8000-000000000000 -m 1" \
+        run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r" "$BOX" "$SAVED"
+    [ "$status" -eq 0 ]
+    # another resume of it, still starting (its lock names a live pid), is refused
+    : > "$STUB_LOG.dead"; rm -f "$STUB_QEMU_ARGV"
+    ln -s "$$" "$SAVED.resume-lock"
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r2" "$BOX" "$SAVED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"another resume of $SAVED is starting (pid $$)"* ]] || false
+    # and a lock whose resume died is left for a person, never taken over
+    rm "$SAVED.resume-lock"; ln -s "$STUB_DEAD_PID" "$SAVED.resume-lock"
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r3" "$BOX" "$SAVED"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"names pid $STUB_DEAD_PID, which is gone"*"then remove $SAVED.resume-lock"* ]] || false
+    [ -L "$SAVED.resume-lock" ]
+    [ ! -e "$STUB_QEMU_ARGV" ]
+}
+
+@test "resume: a guest that does not answer SSH is status 1, and its QEMU is stopped" {
+    saved_guest
+    STUB_SSH_UP= run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r" "$BOX" "$SAVED"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"SSH did not answer"* ]] || false
+    grep -q "^kill -TERM $OWNED" "$STUB_LOG"
+}
+
+@test "resume: a saved guest saved again is resumed only while every disk under it is unchanged" {
+    saved_guest
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r" "$BOX" "$SAVED"
+    [ "$status" -eq 0 ]
+    run "$SCRIPT" save "$BATS_TEST_TMPDIR/r" "$BATS_TEST_TMPDIR/saved2"
+    [ "$status" -eq 0 ]
+    rm -f "$STUB_LOG.dead" "$STUB_QEMU_ARGV"
+    [ "$(cut -f1 "$BATS_TEST_TMPDIR/saved2/bases")" = "$BOX/box_0.img
+$SAVED/disk.qcow2
+$(cd "$BATS_TEST_TMPDIR/saved2" && pwd -P)/disk.qcow2" ]
+    # the first save's disk, under the second's, changes
+    chmod u+w "$SAVED/disk.qcow2"; echo more >> "$SAVED/disk.qcow2"
+    run "$SCRIPT" resume "$BATS_TEST_TMPDIR/r2" "$BOX" "$BATS_TEST_TMPDIR/saved2"
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"$SAVED/disk.qcow2 changed since the guest was saved"* ]] || false
+    [ ! -e "$STUB_QEMU_ARGV" ]
+}
+
+# qmp_program: gate-vm.sh's QMP conversation (its QMPPY heredoc), as a file; and fake_qmp SCRIPT: a
+# stand-in QMP server on $QSOCK that answers query-status from SCRIPT's statuses in turn (the last
+# repeats, "after-cont" switching to the next list once cont arrives), query-migrate likewise from
+# MIGRATE, and logs each command it gets to $QLOG.
+qmp_program() {
+    sed -n "/<<'QMPPY'\$/,/^QMPPY\$/p" "$SCRIPT" | sed '1d;$d' > "$BATS_TEST_TMPDIR/qmp.py"
+    [ -s "$BATS_TEST_TMPDIR/qmp.py" ]
+}
+fake_qmp() {
+    QSOCK=$(mktemp -d /tmp/gate-qmp-test.XXXXXX)/qmp.sock
+    QLOG=$BATS_TEST_TMPDIR/qmp.log
+    /usr/bin/python3 -I - "$QSOCK" "$QLOG" "$1" "${2:-completed}" <<'FAKE' &
+import json, socket, sys
+path, log, statuses, migrate = sys.argv[1], sys.argv[2], sys.argv[3].split(","), sys.argv[4].split(",")
+srv = socket.socket(socket.AF_UNIX); srv.bind(path); srv.listen(1)
+c, _ = srv.accept(); f = c.makefile("rw")
+def out(o): f.write(json.dumps(o) + "\n"); f.flush()
+out({"QMP": {"version": {}}})
+before, after = statuses, None
+if "after-cont" in statuses:
+    i = statuses.index("after-cont"); before, after = statuses[:i], statuses[i + 1:]
+cur, mig = before, migrate
+for line in f:
+    cmd = json.loads(line)["execute"]
+    open(log, "a").write(cmd + "\n")
+    if cmd == "query-status":
+        st = cur.pop(0) if len(cur) > 1 else cur[0]
+        out({"event": "NOISE"})
+        out({"return": {"status": st, "running": st == "running"}})
+    elif cmd == "query-migrate":
+        m = mig.pop(0) if len(mig) > 1 else mig[0]
+        out({"return": {"status": m}})
+    elif cmd == "cont" and after is not None:
+        cur = after; out({"return": {}})
+    elif cmd == "quit":
+        break
+    else:
+        out({"return": {}})
+FAKE
+    FAKE_PID=$!
+    local n=0
+    while [ ! -S "$QSOCK" ]; do
+        n=$((n + 1)); [ "$n" -lt 200 ] || { echo "the stand-in QMP server did not start"; return 1; }
+        sleep 0.05
+    done
+}
+fake_done() { wait "$FAKE_PID" 2>/dev/null || true; rm -rf "$(dirname "$QSOCK")"; }
+
+@test "qmp resume: waits out the load, sends cont only once the guest is paused, and wants it running" {
+    [ -x /usr/bin/python3 ] || skip "needs /usr/bin/python3"
+    qmp_program
+    # QEMU brings a guest saved paused back paused: cont, then running
+    fake_qmp "inmigrate,inmigrate,inmigrate,paused,after-cont,running"
+    run /usr/bin/python3 -I "$BATS_TEST_TMPDIR/qmp.py" "$QSOCK" resume 10
+    fake_done
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(tr '\n' ' ' < "$QLOG")" = "qmp_capabilities query-status query-status query-status query-status cont query-status " ]
+    # a load that never finishes is a failure within the limit, with no cont
+    rm -f "$QLOG"
+    fake_qmp "inmigrate"
+    run /usr/bin/python3 -I "$BATS_TEST_TMPDIR/qmp.py" "$QSOCK" resume 0.5
+    kill "$FAKE_PID" 2>/dev/null || true; fake_done
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"did not load within 0.5 s"* ]] || false
+    ! grep -qx cont "$QLOG" || false
+    # one that fails is said so
+    rm -f "$QLOG"
+    fake_qmp "inmigrate,shutdown"
+    run /usr/bin/python3 -I "$BATS_TEST_TMPDIR/qmp.py" "$QSOCK" resume 5
+    kill "$FAKE_PID" 2>/dev/null || true; fake_done
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"did not load: QEMU says shutdown"* ]] || false
+    # cont is sent once: a guest that stays paused after it is a failure at the limit
+    rm -f "$QLOG"
+    fake_qmp "inmigrate,paused"
+    run /usr/bin/python3 -I "$BATS_TEST_TMPDIR/qmp.py" "$QSOCK" resume 0.5
+    kill "$FAKE_PID" 2>/dev/null || true; fake_done
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"did not run after cont within 0.5 s"* ]] || false
+    [ "$(grep -cx cont "$QLOG")" -eq 1 ]
+}
+
+@test "qmp save: stops, migrates, waits for completed, quits; a failed migration lets the guest run again" {
+    [ -x /usr/bin/python3 ] || skip "needs /usr/bin/python3"
+    qmp_program
+    fake_qmp "paused" "active,active,completed"
+    run /usr/bin/python3 -I "$BATS_TEST_TMPDIR/qmp.py" "$QSOCK" save /saved/state 10
+    fake_done
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(tr '\n' ' ' < "$QLOG")" = "qmp_capabilities stop query-status migrate query-migrate query-migrate query-migrate quit " ]
+    rm -f "$QLOG"
+    fake_qmp "paused" "active,failed"
+    run /usr/bin/python3 -I "$BATS_TEST_TMPDIR/qmp.py" "$QSOCK" save /saved/state 10
+    kill "$FAKE_PID" 2>/dev/null || true; fake_done
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"saving the guest to /saved/state failed; the guest runs again"* ]] || false
+    [ "$(tail -n 1 "$QLOG")" = cont ]
 }

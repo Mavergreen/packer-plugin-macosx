@@ -6,6 +6,8 @@
 #   usage: bin/gate-vm.sh boot       <state-dir> <box-dir> [-- <qemu-arg>...]
 #                                                            box-dir: box_0.img OVMF_CODE.fd OVMF_VARS.fd
 #                                                            opencore.img Vagrantfile
+#          bin/gate-vm.sh save       <state-dir> <saved-dir>
+#          bin/gate-vm.sh resume     <state-dir> <box-dir> <saved-dir> [-- <qemu-arg>...]
 #          bin/gate-vm.sh ssh        <state-dir> <command...>
 #          bin/gate-vm.sh put        <state-dir> <local> <remote>
 #          bin/gate-vm.sh restart    <state-dir>
@@ -42,15 +44,23 @@
 # THE CPU COUNT is the box's own word too, on either release: its Vagrantfile's `qe.smp` line, which
 # its template renders from the build's settings (10.6's: docs/decisions/0014 item 8).
 #
-# boot's arguments after `--` go to QEMU as they are, each one argument, after everything else
-# (a -gdb socket, an -incoming migration). With none and neither GATE_VARS nor GATE_OPENCORE set,
+# save stops the guest, migrates it to <saved-dir>/state and keeps its overlay as
+# <saved-dir>/disk.qcow2, both read-only, with what it was booted with; resume boots a fresh
+# overlay on that disk, loads the state into the same machine, sets the guest's clock and reseeds
+# its /dev/random, and refuses a state another resume holds or a machine that differs in any way.
+# The rules, and why, are docs/decisions/0051; brig's faststart.go keeps them too.
+# boot's and resume's arguments after `--` go to QEMU as they are, each one argument, after
+# everything else but resume's own -incoming (a -gdb socket, a -monitor). With none and neither
+# GATE_VARS nor GATE_OPENCORE set,
 # the argv is byte for byte what it was before they existed (tests/gate_vm.bats).
 # The QEMU argv is what the box boots with: templates/*/box.Vagrantfile.pkrtpl (q35,
 # vmport=off; the box's own CPU line, memory and CPU count, read from its Vagrantfile, with its
 # isa-applesmc where it has one, 10.14's: docs/decisions/0048; e1000-82545em; ide-hd target; the pflash pair;
 # OpenCore's disk on virtio-blk with bootindex=0; EHCI alone at 0x1d.0, with usb-kbd and usb-tablet; VGA:
-# docs/decisions/0035) and mavericks-vm's scripts/boot.sh, which agree. The accelerator is `-accel`, where the Vagrantfile puts
-# `accel=` in -machine: the same setting.
+# docs/decisions/0035) and mavericks-vm's scripts/boot.sh, which agree since its v1.0.134
+# (80188251, checked 2026-12-26; it adds its scratch disk, a usb-storage on that EHCI). The
+# accelerator is `-accel`, where the Vagrantfile and boot.sh put `accel=` in -machine: the same
+# setting.
 # Cleanup polling: GATE_KILL_WAIT=N permits at most N one-second sleeps,
 # max(N-1, 0) after TERM and the remaining budget after KILL. Default 10 means
 # 9 + 1; zero has no asynchronous grace. Process inspection/signal command
@@ -82,11 +92,14 @@ kill_wait=${GATE_KILL_WAIT:-10}
 RELEASE=           # the box's, from boot: box_release; after it, state_release
 CAPABILITIES=      # the box's, from boot: box_capabilities; after it, state_release
 needs=${GATE_NEEDS:-}
+EXTRA=()            # boot's and resume's arguments after --: extra_said
+QARGV=()            # the QEMU argv: qemu_argv
+RESUME_LOCK=        # resume's lock beside the saved guest, while it starts
 vars_file=${GATE_VARS:-}
 opencore_file=${GATE_OPENCORE:-}
 
 usage() {
-    printf 'usage: %s boot|ssh|put|restart|shutdown|screenshot|kill <state-dir> [args...]\n' "${0##*/}" >&2
+    printf 'usage: %s boot|save|resume|ssh|put|restart|shutdown|screenshot|kill <state-dir> [args...]\n' "${0##*/}" >&2
     exit 2
 }
 
@@ -358,12 +371,22 @@ guest_down() {
 # qemu_opt <value>: a value for a QEMU option list (-drive's file=), its commas doubled.
 qemu_opt() { printf '%s\n' "$1" | sed 's/,/,,/g'; }
 
-cmd_boot() {
-    [ "$#" -ge 2 ] || usage
-    [ "$#" -eq 2 ] || [ "$3" = -- ] || usage
-    local state box f p start qdir uuid mac wanted missing c vars_drive oc_drive
-    local -a extra=()
-    [ "$#" -le 3 ] || extra=("${@:4}")
+# extra_said <arg...>: EXTRA, the arguments after `--`; a usage error for one holding a newline,
+# since a saved guest's argv is kept one argument a line.
+extra_said() {
+    local a
+    EXTRA=()
+    for a in "$@"; do
+        case $a in *$'\n'*) warn "a QEMU argument holds a newline: $a"; exit 2 ;; esac
+        EXTRA+=("$a")
+    done
+}
+
+# machine <state-dir> <box-dir>: what boot and resume check and record before QEMU starts. Sets
+# state, box, RELEASE, CAPABILITIES, cpu, mem, smp, smc, vars_drive and oc_drive; installs the ssh
+# key and records the release, the capabilities and the box in the state dir.
+machine() {
+    local f p wanted missing c
     # What this run needs, checked against the box before QEMU starts; a name nobody knows is a
     # usage error, before the box is read.
     wanted=$(needs_said)
@@ -414,16 +437,88 @@ cmd_boot() {
     install -m 0600 "$KEY_SRC" "$state/ssh-key" || { warn "cannot install the ssh key in $state"; exit 3; }
     printf '%s\n' "$RELEASE" > "$state/release" || { warn "cannot write $state/release"; exit 3; }
     printf '%s\n' "$CAPABILITIES" > "$state/capabilities" || { warn "cannot write $state/capabilities"; exit 3; }
+    printf '%s\n' "$box" > "$state/box" || { warn "cannot write $state/box"; exit 3; }
     log "the box is Mac OS X $RELEASE ($box/Vagrantfile): $smp CPU(s)"
     log "its machine: -cpu $cpu, ${mem} MiB${smc:+, -device $smc}"
     log "it keeps: $CAPABILITIES"
     [ -z "$vars_file" ] || log "firmware variables: $vars_file (in place, writable)"
     [ -z "$opencore_file" ] || log "OpenCore: $opencore_file"
-    [ "${#extra[@]}" -eq 0 ] || log "extra QEMU arguments: ${#extra[@]}"
-    rm -f "$state/qemu.pid"
-    qmp_cleanup "$state"
+    [ "${#EXTRA[@]}" -eq 0 ] || log "extra QEMU arguments: ${#EXTRA[@]}"
+}
+
+# qemu_argv <uuid> <mac> <qmp-dir>: QARGV, the argv the guest boots with, EXTRA last.
+qemu_argv() {
+    QARGV=(-name gate -uuid "$1" -machine q35,vmport=off -accel "$accel"
+        -cpu "$cpu" -m "${mem}M" -smp "$smp" -parallel none
+        -drive "if=pflash,format=raw,unit=0,readonly=on,file=$box/OVMF_CODE.fd"
+        -drive "if=pflash,format=raw,unit=1,$vars_drive"
+        -drive "id=target,if=none,format=qcow2,detect-zeroes=unmap,discard=unmap,file=$state/overlay.qcow2"
+        -device ide-hd,bus=ide.0,drive=target
+        -drive "id=opencore,if=none,format=raw,snapshot=on,$oc_drive"
+        -device virtio-blk-pci,drive=opencore,bootindex=0,bus=pcie.0,addr=0x10
+        -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" -device "e1000-82545em,netdev=net0,mac=$2"
+        -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d.0 -device usb-kbd,bus=ehci.0 -device usb-tablet,bus=ehci.0
+        -device VGA,vgamem_mb=64)
+    [ -z "$smc" ] || QARGV+=(-device "$smc")
+    QARGV+=(-display none -serial "file:$state/serial.log"
+        -qmp "unix:$3/qmp.sock,server=on,wait=off"
+        -daemonize -pidfile "$state/qemu.pid")
+    [ "${#EXTRA[@]}" -eq 0 ] || QARGV+=("${EXTRA[@]}")
+}
+
+# argv_said <qmp-dir>: QARGV one argument a line, what differs between two runs of one machine
+# written as a placeholder: a path in the state dir (@STATE@/...), the QMP directory (@QMP@/...)
+# and the ssh port (@PORT@). Two runs whose lines are equal boot the same machine
+# (docs/decisions/0051); a file named inside the state dir is the run's own, compared by name.
+argv_said() {
+    printf '%s\n' "${QARGV[@]}" |
+        GATE_SAID_STATE="$state/" GATE_SAID_QMP="$1/" GATE_SAID_PORT="tcp:127.0.0.1:$port-:22" awk '
+            function put(s, from, to,    out, i) {
+                out = ""
+                while ((i = index(s, from)) > 0) { out = out substr(s, 1, i - 1) to; s = substr(s, i + length(from)) }
+                return out s
+            }
+            { s = put($0, ENVIRON["GATE_SAID_STATE"], "@STATE@/")
+              s = put(s, ENVIRON["GATE_SAID_QMP"], "@QMP@/")
+              print put(s, ENVIRON["GATE_SAID_PORT"], "tcp:127.0.0.1:@PORT@-:22") }'
+}
+
+# new_qmp_dir <state>: a fresh short directory for QMP's socket, recorded in the state dir, on stdout.
+new_qmp_dir() {
+    local qdir
+    rm -f "$1/qemu.pid"
+    qmp_cleanup "$1"
     qdir=$(mktemp -d /tmp/gate-qmp.XXXXXX) || { warn "cannot create a QMP socket directory in /tmp"; exit 3; }
-    printf '%s\n' "$qdir" > "$state/qmp.dir"
+    printf '%s\n' "$qdir" > "$1/qmp.dir"
+    printf '%s\n' "$qdir"
+}
+
+# await_ssh <state> <pid> <what>: until the guest answers SSH, or GATE_SSH_TIMEOUT, or QEMU exits.
+await_ssh() {
+    local start=$SECONDS
+    until gsh "$1" 30 true >/dev/null 2>&1; do
+        if [ $((SECONDS - start)) -ge "$ssh_timeout" ]; then
+            warn "$3: SSH did not answer within ${ssh_timeout}s; the end of the serial log follows"
+            tail -n 40 "$1/serial.log" >&2 2>/dev/null || true
+            exit 1
+        fi
+        if ! alive "$2"; then
+            warn "$3: QEMU (pid $2) exited before SSH answered; the end of the serial log follows"
+            tail -n 40 "$1/serial.log" >&2 2>/dev/null || true
+            exit 1
+        fi
+        sleep "$every"
+    done
+    log "the guest answered SSH after $((SECONDS - start))s"
+}
+
+cmd_boot() {
+    [ "$#" -ge 2 ] || usage
+    [ "$#" -eq 2 ] || [ "$3" = -- ] || usage
+    local state box p qdir uuid mac
+    if [ "$#" -gt 3 ]; then extra_said "${@:4}"; else extra_said; fi
+    machine "$1" "$2"
+    qdir=$(new_qmp_dir "$state")
     # A host UUID of its own, fresh at every boot (each boot is a new guest on a new overlay), kept
     # in the state dir for the evidence: QEMU's -uuid, which OpenCore makes the guest's system-id
     # (SystemUUID OEM), so the guest has it before its first daemon asks (docs/decisions/0024).
@@ -435,39 +530,286 @@ cmd_boot() {
     log "QEMU's -uuid: $uuid; the NIC's address: $mac"
     qemu-img create -f qcow2 -F qcow2 -b "$box/box_0.img" "$state/overlay.qcow2" >/dev/null \
         || { warn "could not create the overlay over $box/box_0.img"; exit 3; }
-    qemu-system-x86_64 \
-        -name gate -uuid "$uuid" -machine q35,vmport=off -accel "$accel" \
-        -cpu "$cpu" -m "${mem}M" -smp "$smp" -parallel none \
-        -drive "if=pflash,format=raw,unit=0,readonly=on,file=$box/OVMF_CODE.fd" \
-        -drive "if=pflash,format=raw,unit=1,$vars_drive" \
-        -drive "id=target,if=none,format=qcow2,detect-zeroes=unmap,discard=unmap,file=$state/overlay.qcow2" \
-        -device ide-hd,bus=ide.0,drive=target \
-        -drive "id=opencore,if=none,format=raw,snapshot=on,$oc_drive" \
-        -device virtio-blk-pci,drive=opencore,bootindex=0,bus=pcie.0,addr=0x10 \
-        -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" -device "e1000-82545em,netdev=net0,mac=$mac" \
-        -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d.0 -device usb-kbd,bus=ehci.0 -device usb-tablet,bus=ehci.0 \
-        -device VGA,vgamem_mb=64 ${smc:+-device "$smc"} \
-        -display none -serial "file:$state/serial.log" \
-        -qmp "unix:$qdir/qmp.sock,server=on,wait=off" \
-        -daemonize -pidfile "$state/qemu.pid" ${extra[@]+"${extra[@]}"} \
-        || { warn "QEMU did not start"; exit 3; }
+    qemu_argv "$uuid" "$mac" "$qdir"
+    argv_said "$qdir" > "$state/argv" || { warn "cannot write $state/argv"; exit 3; }
+    # what a save records of it: the QEMU that boots it, and the disk under its overlay
+    qemu_version > "$state/qemu" || { warn "cannot write $state/qemu"; exit 3; }
+    base_line "$box/box_0.img" > "$state/bases" || exit 3
+    qemu-system-x86_64 "${QARGV[@]}" || { warn "QEMU did not start"; exit 3; }
     p=$(pid_of "$state") || { warn "QEMU started but wrote no pid to $state/qemu.pid"; exit 3; }
+    await_ssh "$state" "$p" boot
+}
 
-    start=$SECONDS
-    until gsh "$state" 30 true >/dev/null 2>&1; do
-        if [ $((SECONDS - start)) -ge "$ssh_timeout" ]; then
-            warn "boot: SSH did not answer within ${ssh_timeout}s; the end of the serial log follows"
-            tail -n 40 "$state/serial.log" >&2 2>/dev/null || true
-            exit 1
-        fi
-        if ! alive "$p"; then
-            warn "boot: QEMU (pid $p) exited before SSH answered; the end of the serial log follows"
-            tail -n 40 "$state/serial.log" >&2 2>/dev/null || true
-            exit 1
-        fi
-        sleep "$every"
+# stat_key <file>: the file's device, inode, size, modification and change times (to the
+# nanosecond where the host keeps them), on stdout; fails, printing nothing, when the host's stat
+# gives neither form. A write, a chmod, a rename or a replacement each changes it, and nobody but
+# root can set a change time back, so a file whose key is unchanged is the file it was.
+stat_key() {
+    local k
+    k=$(stat -L -c '%d:%i:%s:%y:%z' "$1" 2>/dev/null) || k=$(stat -L -f '%d:%i:%z:%Fm:%Fc' "$1" 2>/dev/null) || k=
+    [ -n "$k" ] || return 1
+    printf '%s\n' "$k"
+}
+
+# base_line <file>: one line of a guest's bases: the file, a tab, its stat_key.
+base_line() {
+    local k
+    k=$(stat_key "$1") || { warn "cannot read $1's device, inode, size and times with stat"; return 1; }
+    printf '%s\t%s\n' "$1" "$k"
+}
+
+# qemu_version: the first line of `qemu-system-x86_64 --version`.
+qemu_version() { qemu-system-x86_64 --version 2>/dev/null | head -n 1; }
+
+# qmp <state> save <file> <seconds> | resume <seconds>: one QMP conversation with the guest's
+# QEMU. save stops the guest, migrates its RAM and devices to <file> and quits QEMU; when the
+# migration fails it lets the guest run again. resume waits for an incoming migration to finish
+# loading (the guest comes up as it was saved: paused), then continues it and waits for it to
+# run. A failure says why on stderr and is status 1. tests/gate_vm.bats runs the program below
+# against a stand-in QMP server.
+qmp() {
+    local sock
+    sock=$(qmp_sock "$1") || { warn "no QMP socket recorded in $1"; return 1; }
+    timeout "$(( ${4:-$3} + 60 ))" python3 -I - "$sock" "$2" "${3:-}" "${4:-}" <<'QMPPY'
+import json, socket, sys, time
+sock, op = sys.argv[1], sys.argv[2]
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(30)
+t0 = time.time()
+while True:
+    try:
+        s.connect(sock)
+        break
+    except OSError:
+        if time.time() - t0 > 30:
+            sys.exit("QMP (%s) did not answer within 30 s" % sock)
+        time.sleep(0.1)
+f = s.makefile("rw")
+json.loads(f.readline())
+def send(cmd, **args):
+    f.write(json.dumps({"execute": cmd, "arguments": args}) + "\n")
+    f.flush()
+def call(cmd, **args):
+    send(cmd, **args)
+    while True:
+        r = json.loads(f.readline())
+        if "return" in r:
+            return r["return"]
+        if "error" in r:
+            sys.exit("QMP %s: %s" % (cmd, r["error"].get("desc", r["error"])))
+def status():
+    return call("query-status")["status"]
+call("qmp_capabilities")
+if op == "save":
+    path, limit = sys.argv[3], float(sys.argv[4])
+    end = time.time() + limit
+    call("stop")
+    st = status()
+    if st != "paused":
+        sys.exit("after stop the guest is %s, not paused" % st)
+    def failed(why):
+        call("cont")
+        sys.exit(why + "; the guest runs again")
+    # the path is single-quoted for the shell QEMU's exec: runs; gate-vm.sh refuses a quote in it
+    send("migrate", uri="exec:cat > '%s'" % path)
+    while True:
+        r = json.loads(f.readline())
+        if "return" in r:
+            break
+        if "error" in r:
+            failed("QMP migrate: %s" % r["error"].get("desc", r["error"]))
+    while True:
+        m = call("query-migrate").get("status")
+        if m == "completed":
+            break
+        if m in ("failed", "cancelled"):
+            failed("saving the guest to %s %s" % (path, m))
+        if time.time() > end:
+            # the guest runs again only once the cancel has ended the migration
+            call("migrate_cancel")
+            settle = time.time() + 30
+            while call("query-migrate").get("status") not in ("cancelled", "failed", "completed", None):
+                if time.time() > settle:
+                    sys.exit("saving the guest to %s did not complete within %g s, nor cancel; the guest stays stopped" % (path, limit))
+                time.sleep(0.2)
+            failed("saving the guest to %s did not complete within %g s" % (path, limit))
+        time.sleep(0.2)
+    send("quit")
+elif op == "resume":
+    limit = float(sys.argv[3])
+    end = time.time() + limit
+    # A cont sent while the state still loads ("inmigrate") is lost: continue only once it is
+    # "paused", as the saved guest was (brig's faststart.go waits the same way).
+    sent = False
+    while True:
+        st = status()
+        if st == "running":
+            break
+        if st == "paused" and not sent:
+            call("cont")
+            sent = True
+            continue
+        if st not in ("inmigrate", "paused"):
+            sys.exit("the saved guest did not load: QEMU says %s" % st)
+        if time.time() > end:
+            sys.exit("the saved guest did not %s within %g s" % ("run after cont" if sent else "load", limit))
+        time.sleep(0.05)
+else:
+    sys.exit("qmp: no operation %s" % op)
+QMPPY
+}
+
+# saved_get <saved-dir> <key>: one value of the saved guest's manifest.
+saved_get() { sed -n "s/^$2=//p" "$1/manifest"; }
+
+# live_holder <uuid>: the pid of a running QEMU booted with this -uuid, if there is one.
+live_holder() {
+    ps -ww -e -o pid= -o args= 2>/dev/null |
+        awk -v u=" -uuid $1 " 'index(" " $0 " ", u) && $2 ~ /qemu/ { print $1; exit }'
+}
+
+# path_ok <path>: the path can go, single-quoted, into the shell command QEMU's exec: runs.
+path_ok() {
+    case $1 in *\'*|*\"*|*\\*|*$'\n'*) return 1 ;; esac
+}
+
+# The rules a saved guest is resumed by, and why, are docs/decisions/0051; brig's faststart.go
+# keeps the same ones. In short: the saved UUID and NIC address, a fresh overlay on the disk the
+# state was saved with, one live resume at a time, the guest's clock set and its /dev/random
+# reseeded before anything else; and a resume is refused when any disk under it, the state, the
+# CPU line, QEMU's version or any other argument differs from the save's.
+cmd_save() {
+    [ "$#" -eq 2 ] || usage
+    need_state "$1"
+    local state saved uuid p mac start f
+    state=$(abs_dir "$1")
+    state_release "$state"
+    uuid=$(cat "$state/uuid" 2>/dev/null) || uuid=
+    for f in argv box uuid qemu bases; do
+        [ -s "$state/$f" ] || { warn "save: $state has no $f: boot it with this gate-vm.sh"; exit 3; }
     done
-    log "the guest answered SSH after $((SECONDS - start))s"
+    p=$(pid_of "$state") || { warn "save: no qemu.pid in $state"; exit 3; }
+    owned_qemu "$p" || { warn "save: pid $p is not this guest's QEMU"; exit 3; }
+    mkdir "$2" 2>/dev/null || { warn "save: cannot make $2 (it must not exist yet)"; exit 3; }
+    saved=$(cd "$2" && pwd -P)
+    path_ok "$saved" || { rmdir "$saved"; warn "save: the saved guest's path may hold no quote, backslash or newline: $saved"; exit 2; }
+    mac=$(derived_mac "$uuid") || exit 3
+    log "save: stopping the guest and saving it to $saved"
+    start=$SECONDS
+    if ! qmp "$state" save "$saved/state" "$shutdown_timeout"; then
+        warn "save: the guest was not saved"
+        rm -rf "$saved"; exit 1
+    fi
+    [ -s "$saved/state" ] || { warn "save: QEMU said the guest was saved, and $saved/state is empty"; rm -rf "$saved"; exit 1; }
+    while process_present "$p"; do
+        [ $((SECONDS - start)) -lt "$shutdown_timeout" ] || {
+            warn "save: QEMU (pid $p) still running ${shutdown_timeout}s after it saved the guest; $saved is incomplete"
+            exit 1; }
+        sleep 1
+    done
+    rm -f "$state/qemu.pid"
+    qmp_cleanup "$state"
+    mv "$state/overlay.qcow2" "$saved/disk.qcow2" || { warn "save: cannot move the overlay into $saved"; exit 3; }
+    cp "$state/argv" "$saved/argv"
+    chmod a-w "$saved/state" "$saved/disk.qcow2" "$saved/argv"
+    # the disks under this one, then this one: a resume checks each is the file it was
+    { cat "$state/bases"; base_line "$saved/disk.qcow2"; } > "$saved/bases" || exit 3
+    {
+        printf 'uuid=%s\nmac=%s\nrelease=%s\ncapabilities=%s\n' "$uuid" "$mac" "$RELEASE" "$CAPABILITIES"
+        printf 'cpu=%s\n' "$(sed -n '/^-cpu$/{n;p;}' "$saved/argv")"
+        printf 'qemu=%s\nbox=%s\n' "$(cat "$state/qemu")" "$(cat "$state/box")"
+        printf 'state-key=%s\n' "$(stat_key "$saved/state")"
+    } > "$saved/manifest"
+    chmod a-w "$saved/manifest" "$saved/bases"
+    log "save: saved after $((SECONDS - start))s; $state has no guest now"
+}
+
+cmd_resume() {
+    [ "$#" -ge 3 ] || usage
+    [ "$#" -eq 3 ] || [ "$4" = -- ] || usage
+    local state box saved uuid mac qdir p holder f want got start seed_rc file key
+    if [ "$#" -gt 4 ]; then extra_said "${@:5}"; else extra_said; fi
+    saved=$(cd "$3" 2>/dev/null && pwd -P) || { warn "resume: no saved guest: $3"; exit 3; }
+    path_ok "$saved" || { warn "resume: the saved guest's path may hold no quote, backslash or newline: $saved"; exit 3; }
+    for f in manifest argv bases state disk.qcow2; do
+        [ -f "$saved/$f" ] || { warn "resume: $saved has no $f: not a guest gate-vm.sh saved"; exit 3; }
+    done
+    # Every disk under the guest, and its state, as they were saved: a changed one never loads.
+    while IFS=$'\t' read -r file key; do
+        got=$(stat_key "$file") || got=
+        [ -n "$key" ] && [ "$got" = "$key" ] || { warn "resume: $file changed since the guest was saved"; exit 3; }
+    done < "$saved/bases"
+    got=$(stat_key "$saved/state") || got=
+    want=$(saved_get "$saved" state-key)
+    [ -n "$want" ] && [ "$got" = "$want" ] || { warn "resume: $saved/state changed since the guest was saved"; exit 3; }
+    want=$(saved_get "$saved" qemu); got=$(qemu_version)
+    [ "$got" = "$want" ] || { warn "resume: the guest was saved by $want; this is $got"; exit 3; }
+    machine "$1" "$2"
+    [ "$box" = "$(saved_get "$saved" box)" ] ||
+        { warn "resume: the guest was saved from the box $(saved_get "$saved" box), not $box"; exit 3; }
+    want=$(saved_get "$saved" cpu)
+    [ "$cpu" = "$want" ] || { warn "resume: the guest was saved with -cpu $want; this resume would give it $cpu"; exit 3; }
+    uuid=$(saved_get "$saved" uuid); mac=$(saved_get "$saved" mac)
+    # One live resume at a time: the guest keeps the saved UUID and NIC address. The lock, a
+    # symlink naming its resume's pid (made in one step, so never seen empty), covers the look for
+    # a live one and the start, so two resumes at once cannot both see none. A lock whose resume
+    # died is left for a person to remove: taking it over cannot be made safe without flock.
+    RESUME_LOCK=$saved.resume-lock
+    if ! ln -s "$$" "$RESUME_LOCK" 2>/dev/null; then
+        holder=$(readlink "$RESUME_LOCK" 2>/dev/null) || holder=
+        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+            warn "resume: another resume of $saved is starting (pid $holder)"
+        else
+            warn "resume: $RESUME_LOCK names pid ${holder:-none}, which is gone: a resume died while it started; check no QEMU runs as $uuid, then remove $RESUME_LOCK"
+        fi
+        RESUME_LOCK=; exit 3
+    fi
+    trap 'rm -f "$RESUME_LOCK"' EXIT
+    holder=$(live_holder "$uuid")
+    [ -z "$holder" ] || { warn "resume: $saved is already resumed and running (QEMU pid $holder); one live resume at a time"; exit 3; }
+    qdir=$(new_qmp_dir "$state")
+    qemu_argv "$uuid" "$mac" "$qdir"
+    if ! argv_said "$qdir" | cmp -s - "$saved/argv"; then
+        warn "resume: this guest's QEMU arguments are not the saved guest's; they differ:"
+        argv_said "$qdir" | diff "$saved/argv" - >&2 || true
+        qmp_cleanup "$state"
+        exit 3
+    fi
+    printf '%s\n' "$uuid" > "$state/uuid"
+    cp "$saved/argv" "$state/argv"
+    cp "$saved/bases" "$state/bases"
+    qemu_version > "$state/qemu"
+    rm -f "$state/overlay.qcow2"
+    qemu-img create -f qcow2 -F qcow2 -b "$saved/disk.qcow2" "$state/overlay.qcow2" >/dev/null \
+        || { warn "could not create the overlay over $saved/disk.qcow2"; exit 3; }
+    log "resume: QEMU's -uuid: $uuid; the NIC's address: $mac (the saved guest's)"
+    start=$SECONDS
+    qemu-system-x86_64 "${QARGV[@]}" -incoming "exec:cat '$saved/state'" || { warn "QEMU did not start"; exit 3; }
+    p=$(pid_of "$state") || { warn "QEMU started but wrote no pid to $state/qemu.pid"; exit 3; }
+    rm -f "$RESUME_LOCK"; RESUME_LOCK=; trap - EXIT
+    qmp "$state" resume "$ssh_timeout" || { warn "resume: the saved guest did not run"; kill_qemu "$state" || true; exit 1; }
+    log "resume: the guest runs after $((SECONDS - start))s"
+    # Its clock is the saved one, and every resume of this state starts from the same random
+    # state: set the one from the host's and reseed the other, the first thing over SSH, which
+    # is the readiness probe too.
+    while :; do
+        seed_rc=0
+        head -c 256 /dev/urandom |
+            gsh "$state" 30 "sudo -n /bin/date -u $(date -u +%m%d%H%M%Y.%S) >/dev/null && cat > /dev/random" \
+            >/dev/null 2>&1 || seed_rc=$?
+        [ "$seed_rc" -ne 0 ] || break
+        if [ "$seed_rc" -ne 255 ] && [ "$seed_rc" -ne 124 ]; then
+            warn "resume: setting the guest's clock and reseeding /dev/random failed (status $seed_rc)"
+            kill_qemu "$state" || true; exit 1
+        fi
+        if [ $((SECONDS - start)) -ge "$ssh_timeout" ] || ! alive "$p"; then
+            warn "resume: SSH did not answer within ${ssh_timeout}s, or QEMU exited; the end of the serial log follows"
+            tail -n 40 "$state/serial.log" >&2 2>/dev/null || true
+            kill_qemu "$state" || true; exit 1
+        fi
+        sleep 1
+    done
+    log "resume: the guest answered SSH after $((SECONDS - start))s; its clock is set and /dev/random reseeded"
 }
 
 cmd_ssh() {
@@ -627,6 +969,8 @@ cmd=$1
 shift
 case $cmd in
     boot) cmd_boot "$@" ;;
+    save) cmd_save "$@" ;;
+    resume) cmd_resume "$@" ;;
     ssh) cmd_ssh "$@" ;;
     put) cmd_put "$@" ;;
     restart) cmd_restart "$@" ;;
