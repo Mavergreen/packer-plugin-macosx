@@ -3,7 +3,8 @@
 # Boot a Mac OS X box (10.9 or 10.6) under QEMU, run commands in the guest over SSH, restart it,
 # shut it down. Every wait is bounded and every failure names what failed.
 #
-#   usage: bin/gate-vm.sh boot       <state-dir> <box-dir>   box-dir: box_0.img OVMF_CODE.fd OVMF_VARS.fd
+#   usage: bin/gate-vm.sh boot       <state-dir> <box-dir> [-- <qemu-arg>...]
+#                                                            box-dir: box_0.img OVMF_CODE.fd OVMF_VARS.fd
 #                                                            opencore.img Vagrantfile
 #          bin/gate-vm.sh ssh        <state-dir> <command...>
 #          bin/gate-vm.sh put        <state-dir> <local> <remote>
@@ -17,7 +18,11 @@
 #         GATE_RESTART_TIMEOUT (600), GATE_SHUTDOWN_TIMEOUT (180), GATE_CMD_TIMEOUT (300),
 #         GATE_CPU, GATE_MEM (MiB), GATE_SMP (each the box's own by default: its Vagrantfile's
 #         CPU line, qe.memory and qe.smp),
-#         GATE_NEEDS (capabilities the box must declare, commas or spaces between); seams:
+#         GATE_NEEDS (capabilities the box must declare, commas or spaces between),
+#         GATE_VARS (a firmware-variables file booted in place of the box's, used in place and
+#         writable, so what the guest writes to NVRAM stays in it; never two guests on one),
+#         GATE_OPENCORE (an OpenCore image booted in place of the box's, read-only as the box's is);
+#         seams:
 #         GATE_KVM (/dev/kvm), GATE_POLL_INTERVAL (5 seconds between polls), GATE_KILL_WAIT (10 s
 #         total cleanup polling)
 #
@@ -37,6 +42,9 @@
 # THE CPU COUNT is the box's own word too, on either release: its Vagrantfile's `qe.smp` line, which
 # its template renders from the build's settings (10.6's: docs/decisions/0014 item 8).
 #
+# boot's arguments after `--` go to QEMU as they are, each one argument, after everything else
+# (a -gdb socket, an -incoming migration). With none and neither GATE_VARS nor GATE_OPENCORE set,
+# the argv is byte for byte what it was before they existed (tests/gate_vm.bats).
 # The QEMU argv is what the box boots with: templates/*/box.Vagrantfile.pkrtpl (q35,
 # vmport=off; the box's own CPU line, memory and CPU count, read from its Vagrantfile, with its
 # isa-applesmc where it has one, 10.14's: docs/decisions/0048; e1000-82545em; ide-hd target; the pflash pair;
@@ -74,6 +82,8 @@ kill_wait=${GATE_KILL_WAIT:-10}
 RELEASE=           # the box's, from boot: box_release; after it, state_release
 CAPABILITIES=      # the box's, from boot: box_capabilities; after it, state_release
 needs=${GATE_NEEDS:-}
+vars_file=${GATE_VARS:-}
+opencore_file=${GATE_OPENCORE:-}
 
 usage() {
     printf 'usage: %s boot|ssh|put|restart|shutdown|screenshot|kill <state-dir> [args...]\n' "${0##*/}" >&2
@@ -345,9 +355,15 @@ guest_down() {
     esac
 }
 
+# qemu_opt <value>: a value for a QEMU option list (-drive's file=), its commas doubled.
+qemu_opt() { printf '%s\n' "$1" | sed 's/,/,,/g'; }
+
 cmd_boot() {
-    [ "$#" -eq 2 ] || usage
-    local state box f p start qdir uuid mac wanted missing c
+    [ "$#" -ge 2 ] || usage
+    [ "$#" -eq 2 ] || [ "$3" = -- ] || usage
+    local state box f p start qdir uuid mac wanted missing c vars_drive oc_drive
+    local -a extra=()
+    [ "$#" -le 3 ] || extra=("${@:4}")
     # What this run needs, checked against the box before QEMU starts; a name nobody knows is a
     # usage error, before the box is read.
     wanted=$(needs_said)
@@ -379,6 +395,17 @@ cmd_boot() {
     [ -n "$cpu" ] || cpu=$(box_cpu "$box") || exit 3
     [ -n "$mem" ] || mem=$(box_mem "$box") || exit 3
     smc=$(box_smc "$box") || exit 3
+    vars_drive="snapshot=on,file=$box/OVMF_VARS.fd"
+    if [ -n "$vars_file" ]; then
+        [ -f "$vars_file" ] || { warn "GATE_VARS names no file: $vars_file"; exit 3; }
+        [ -w "$vars_file" ] || { warn "GATE_VARS ($vars_file) is not writable: it is used in place"; exit 3; }
+        vars_drive="file=$(qemu_opt "$vars_file")"
+    fi
+    oc_drive="file=$box/opencore.img"
+    if [ -n "$opencore_file" ]; then
+        [ -f "$opencore_file" ] || { warn "GATE_OPENCORE names no file: $opencore_file"; exit 3; }
+        oc_drive="file=$(qemu_opt "$opencore_file")"
+    fi
     case $accel in
         kvm) [ -w "$kvm" ] || { warn "$kvm is not writable: this host cannot run KVM"; exit 3; } ;;
         hvf|nvmm) ;;
@@ -390,6 +417,9 @@ cmd_boot() {
     log "the box is Mac OS X $RELEASE ($box/Vagrantfile): $smp CPU(s)"
     log "its machine: -cpu $cpu, ${mem} MiB${smc:+, -device $smc}"
     log "it keeps: $CAPABILITIES"
+    [ -z "$vars_file" ] || log "firmware variables: $vars_file (in place, writable)"
+    [ -z "$opencore_file" ] || log "OpenCore: $opencore_file"
+    [ "${#extra[@]}" -eq 0 ] || log "extra QEMU arguments: ${#extra[@]}"
     rm -f "$state/qemu.pid"
     qmp_cleanup "$state"
     qdir=$(mktemp -d /tmp/gate-qmp.XXXXXX) || { warn "cannot create a QMP socket directory in /tmp"; exit 3; }
@@ -409,17 +439,17 @@ cmd_boot() {
         -name gate -uuid "$uuid" -machine q35,vmport=off -accel "$accel" \
         -cpu "$cpu" -m "${mem}M" -smp "$smp" -parallel none \
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$box/OVMF_CODE.fd" \
-        -drive "if=pflash,format=raw,unit=1,snapshot=on,file=$box/OVMF_VARS.fd" \
+        -drive "if=pflash,format=raw,unit=1,$vars_drive" \
         -drive "id=target,if=none,format=qcow2,detect-zeroes=unmap,discard=unmap,file=$state/overlay.qcow2" \
         -device ide-hd,bus=ide.0,drive=target \
-        -drive "id=opencore,if=none,format=raw,snapshot=on,file=$box/opencore.img" \
+        -drive "id=opencore,if=none,format=raw,snapshot=on,$oc_drive" \
         -device virtio-blk-pci,drive=opencore,bootindex=0,bus=pcie.0,addr=0x10 \
         -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" -device "e1000-82545em,netdev=net0,mac=$mac" \
         -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d.0 -device usb-kbd,bus=ehci.0 -device usb-tablet,bus=ehci.0 \
         -device VGA,vgamem_mb=64 ${smc:+-device "$smc"} \
         -display none -serial "file:$state/serial.log" \
         -qmp "unix:$qdir/qmp.sock,server=on,wait=off" \
-        -daemonize -pidfile "$state/qemu.pid" \
+        -daemonize -pidfile "$state/qemu.pid" ${extra[@]+"${extra[@]}"} \
         || { warn "QEMU did not start"; exit 3; }
     p=$(pid_of "$state") || { warn "QEMU started but wrote no pid to $state/qemu.pid"; exit 3; }
 

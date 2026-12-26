@@ -1,0 +1,1 @@
+bin/gate-vm.sh boot now passes arguments after -- to QEMU unchanged, and can boot your own firmware-variables file (GATE_VARS) or OpenCore image (GATE_OPENCORE).
