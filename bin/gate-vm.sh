@@ -448,17 +448,17 @@ machine() {
 
 # qemu_argv <uuid> <mac> <qmp-dir>: QARGV, the argv the guest boots with, EXTRA last.
 qemu_argv() {
-    QARGV=(-name gate -uuid "$1" -machine q35,vmport=off -accel "$accel"
+    QARGV=(-name gate -uuid "$1" -machine "q35,vmport=off" -accel "$accel"
         -cpu "$cpu" -m "${mem}M" -smp "$smp" -parallel none
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$box/OVMF_CODE.fd"
         -drive "if=pflash,format=raw,unit=1,$vars_drive"
         -drive "id=target,if=none,format=qcow2,detect-zeroes=unmap,discard=unmap,file=$state/overlay.qcow2"
-        -device ide-hd,bus=ide.0,drive=target
+        -device "ide-hd,bus=ide.0,drive=target"
         -drive "id=opencore,if=none,format=raw,snapshot=on,$oc_drive"
-        -device virtio-blk-pci,drive=opencore,bootindex=0,bus=pcie.0,addr=0x10
+        -device "virtio-blk-pci,drive=opencore,bootindex=0,bus=pcie.0,addr=0x10"
         -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" -device "e1000-82545em,netdev=net0,mac=$2"
-        -device ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d.0 -device usb-kbd,bus=ehci.0 -device usb-tablet,bus=ehci.0
-        -device VGA,vgamem_mb=64)
+        -device "ich9-usb-ehci1,id=ehci,bus=pcie.0,addr=0x1d.0" -device "usb-kbd,bus=ehci.0" -device "usb-tablet,bus=ehci.0"
+        -device "VGA,vgamem_mb=64")
     [ -z "$smc" ] || QARGV+=(-device "$smc")
     QARGV+=(-display none -serial "file:$state/serial.log"
         -qmp "unix:$3/qmp.sock,server=on,wait=off"
