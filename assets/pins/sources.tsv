@@ -42,7 +42,7 @@ audk-subhook	https://github.com/tianocore/edk2-subhook/archive/83d4e1ebef3588fae
 # binaries, pinned to an exact release tag (never "latest") and checksummed.
 # We do not build these from source; assets/firmware/README.md records why these
 # versions and how their 10.9 (Darwin 13) support was verified.
-lilu-release	https://github.com/acidanthera/Lilu/releases/download/1.7.2/Lilu-1.7.2-RELEASE.zip	53967d7dcfaab01023a33df2e969a89522f13d6654a6a56ac4711b62dabf3ab8
+lilu-release	https://github.com/acidanthera/Lilu/releases/download/1.7.3/Lilu-1.7.3-RELEASE.zip	bdc7e621668390b032997231a9793d44aec95c7d147e3639659aa0c7d55381d5
 virtualsmc-release	https://github.com/acidanthera/VirtualSMC/releases/download/1.3.8/VirtualSMC-1.3.8-RELEASE.zip	2e29a8aaf91b4eb0bcdf5913ed17e70f5cf76531122acd4132eff7813a54de8b
 
 # Apple. Mavericks 10.9.5 InstallESD.dmg, the one thing here that may not
